@@ -6,6 +6,8 @@ import { AdminAuthController } from './admin-auth.controller';
 import { AdminPlayersController } from './admin-players.controller';
 import { AdminTransactionsController } from './admin-transactions.controller';
 import { AdminDashboardController } from './admin-dashboard.controller';
+import { AdminLeaderboardController } from './admin-leaderboard.controller';
+import { AdminBigWinsController } from './admin-big-wins.controller';
 import { AdminEventsController } from '../admin-events/admin-events.controller';
 import { AdminSseTicketGuard } from '../admin-events/admin-sse-ticket.guard';
 import { AdminAuthService } from './admin-auth.service';
@@ -18,13 +20,17 @@ import { AdminRolesGuard } from './admin-roles.guard';
 import { WalletModule } from '../wallet/wallet.module';
 import { AuditModule } from '../audit/audit.module';
 import { SettingsModule } from '../settings/settings.module';
+import { LeaderboardModule } from '../leaderboard/leaderboard.module';
 import { AgentScopeService } from '../agent/agent-scope.service';
+import { BigWinModule } from '../big-win/big-win.module';
 
 @Module({
   imports: [
     WalletModule,
     AuditModule,
     SettingsModule,
+    LeaderboardModule,
+    BigWinModule,
     PassportModule.register({ defaultStrategy: 'admin-jwt' }),
     JwtModule.registerAsync({
       imports: [ConfigModule],
@@ -42,6 +48,8 @@ import { AgentScopeService } from '../agent/agent-scope.service';
     AdminPlayersController,
     AdminTransactionsController,
     AdminDashboardController,
+    AdminLeaderboardController,
+    AdminBigWinsController,
     AdminEventsController,
   ],
   providers: [

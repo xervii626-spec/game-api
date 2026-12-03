@@ -1,9 +1,11 @@
 import {
   BadRequestException,
   Injectable,
+  NotFoundException,
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { formatMoney, toDecimal } from '../common/utils/money.util';
 
@@ -71,6 +73,27 @@ export class SettingsService implements OnModuleInit {
         },
       });
     }
+
+    await this.ensureBigWinThresholdRows();
+  }
+
+  /** Seed thresholds table from legacy platform setting if empty. */
+  private async ensureBigWinThresholdRows() {
+    const count = await this.prisma.bigWinThreshold.count();
+    if (count > 0) return;
+    const legacy = await this.prisma.platformSetting.findUnique({
+      where: { key: SETTING_BIG_WIN_THRESHOLD_MMK },
+    });
+    const amount = toDecimal(
+      legacy?.value ?? DEFAULT_BIG_WIN_THRESHOLD_MMK,
+    ).toFixed(2);
+    await this.prisma.bigWinThreshold.create({
+      data: {
+        amountMmk: new Prisma.Decimal(amount),
+        label: 'Default',
+        isActive: true,
+      },
+    });
   }
 
   /** MMK amount for 1 USD */
@@ -266,27 +289,199 @@ export class SettingsService implements OnModuleInit {
     };
   }
 
+  /**
+   * Lowest active threshold — wins at/above this fire big-win events.
+   * Falls back to legacy setting / default if no active rows.
+   */
   async getBigWinThresholdMmk(): Promise<string> {
+    const min = await this.prisma.bigWinThreshold.findFirst({
+      where: { isActive: true },
+      orderBy: { amountMmk: 'asc' },
+      select: { amountMmk: true },
+    });
+    if (min) return toDecimal(min.amountMmk.toString()).toFixed(2);
+
     const row = await this.prisma.platformSetting.findUnique({
       where: { key: SETTING_BIG_WIN_THRESHOLD_MMK },
     });
-    const raw = row?.value ?? DEFAULT_BIG_WIN_THRESHOLD_MMK;
-    return toDecimal(raw).toFixed(2);
+    return toDecimal(row?.value ?? DEFAULT_BIG_WIN_THRESHOLD_MMK).toFixed(2);
   }
 
+  /** Highest active threshold that this win amount meets (for display). */
+  async matchBigWinThresholdMmk(amountMmk: string): Promise<string | null> {
+    const amt = toDecimal(amountMmk);
+    if (amt.lte(0)) return null;
+    const row = await this.prisma.bigWinThreshold.findFirst({
+      where: {
+        isActive: true,
+        amountMmk: { lte: new Prisma.Decimal(amt.toFixed(2)) },
+      },
+      orderBy: { amountMmk: 'desc' },
+      select: { amountMmk: true },
+    });
+    return row ? toDecimal(row.amountMmk.toString()).toFixed(2) : null;
+  }
+
+  async listBigWinThresholds() {
+    const items = await this.prisma.bigWinThreshold.findMany({
+      orderBy: { amountMmk: 'asc' },
+    });
+    const effective = await this.getBigWinThresholdMmk();
+    return {
+      effectiveThresholdMmk: effective,
+      items: items.map((r) => this.serializeThreshold(r)),
+    };
+  }
+
+  async createBigWinThreshold(amountMmk: string, label?: string) {
+    const value = toDecimal(amountMmk).toFixed(2);
+    if (toDecimal(value).lte(0)) {
+      throw new BadRequestException('Amount must be greater than 0');
+    }
+    try {
+      const row = await this.prisma.bigWinThreshold.create({
+        data: {
+          amountMmk: new Prisma.Decimal(value),
+          label: label?.trim() || null,
+          isActive: true,
+        },
+      });
+      await this.syncLegacyBigWinSetting();
+      return this.serializeThreshold(row);
+    } catch (e) {
+      if (
+        e instanceof Prisma.PrismaClientKnownRequestError &&
+        e.code === 'P2002'
+      ) {
+        throw new BadRequestException('This MMK amount already exists');
+      }
+      throw e;
+    }
+  }
+
+  async updateBigWinThreshold(
+    id: number,
+    data: { amountMmk?: string; label?: string | null; isActive?: boolean },
+  ) {
+    const existing = await this.prisma.bigWinThreshold.findUnique({
+      where: { id },
+    });
+    if (!existing) throw new NotFoundException('Threshold not found');
+
+    let amountMmk: Prisma.Decimal | undefined;
+    if (data.amountMmk !== undefined) {
+      const value = toDecimal(data.amountMmk).toFixed(2);
+      if (toDecimal(value).lte(0)) {
+        throw new BadRequestException('Amount must be greater than 0');
+      }
+      amountMmk = new Prisma.Decimal(value);
+    }
+
+    if (data.isActive === false) {
+      const activeCount = await this.prisma.bigWinThreshold.count({
+        where: { isActive: true },
+      });
+      if (activeCount <= 1 && existing.isActive) {
+        throw new BadRequestException(
+          'Keep at least one active big-win threshold',
+        );
+      }
+    }
+
+    try {
+      const row = await this.prisma.bigWinThreshold.update({
+        where: { id },
+        data: {
+          ...(amountMmk !== undefined ? { amountMmk } : {}),
+          ...(data.label !== undefined
+            ? { label: data.label?.trim() || null }
+            : {}),
+          ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
+        },
+      });
+      await this.syncLegacyBigWinSetting();
+      return this.serializeThreshold(row);
+    } catch (e) {
+      if (
+        e instanceof Prisma.PrismaClientKnownRequestError &&
+        e.code === 'P2002'
+      ) {
+        throw new BadRequestException('This MMK amount already exists');
+      }
+      throw e;
+    }
+  }
+
+  async deleteBigWinThreshold(id: number) {
+    const existing = await this.prisma.bigWinThreshold.findUnique({
+      where: { id },
+    });
+    if (!existing) throw new NotFoundException('Threshold not found');
+
+    const total = await this.prisma.bigWinThreshold.count();
+    if (total <= 1) {
+      throw new BadRequestException('Keep at least one big-win threshold');
+    }
+
+    await this.prisma.bigWinThreshold.delete({ where: { id } });
+    await this.syncLegacyBigWinSetting();
+    return { ok: true };
+  }
+
+  /** Legacy single-value setter — upserts as an active threshold row. */
   async setBigWinThresholdMmk(amount: string) {
     const value = toDecimal(amount).toFixed(2);
     if (toDecimal(value).lte(0)) {
       throw new BadRequestException('Big win threshold must be greater than 0');
     }
-    await this.prisma.platformSetting.upsert({
-      where: { key: SETTING_BIG_WIN_THRESHOLD_MMK },
-      create: { key: SETTING_BIG_WIN_THRESHOLD_MMK, value },
-      update: { value },
+    const existing = await this.prisma.bigWinThreshold.findUnique({
+      where: { amountMmk: new Prisma.Decimal(value) },
     });
+    if (existing) {
+      await this.prisma.bigWinThreshold.update({
+        where: { id: existing.id },
+        data: { isActive: true },
+      });
+    } else {
+      await this.prisma.bigWinThreshold.create({
+        data: {
+          amountMmk: new Prisma.Decimal(value),
+          label: null,
+          isActive: true,
+        },
+      });
+    }
+    await this.syncLegacyBigWinSetting();
     return {
       key: SETTING_BIG_WIN_THRESHOLD_MMK,
-      bigWinThresholdMmk: value,
+      bigWinThresholdMmk: await this.getBigWinThresholdMmk(),
+    };
+  }
+
+  private async syncLegacyBigWinSetting() {
+    const effective = await this.getBigWinThresholdMmk();
+    await this.prisma.platformSetting.upsert({
+      where: { key: SETTING_BIG_WIN_THRESHOLD_MMK },
+      create: { key: SETTING_BIG_WIN_THRESHOLD_MMK, value: effective },
+      update: { value: effective },
+    });
+  }
+
+  private serializeThreshold(r: {
+    id: number;
+    amountMmk: Prisma.Decimal;
+    label: string | null;
+    isActive: boolean;
+    createdAt: Date;
+    updatedAt: Date;
+  }) {
+    return {
+      id: r.id,
+      amountMmk: toDecimal(r.amountMmk.toString()).toFixed(2),
+      label: r.label,
+      isActive: r.isActive,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
     };
   }
 }

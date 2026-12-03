@@ -5,6 +5,7 @@ import {
   Param,
   ParseIntPipe,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -25,8 +26,12 @@ export class AdminAnnouncementsController {
   constructor(private readonly announcements: AnnouncementService) {}
 
   @Get()
-  list() {
-    return this.announcements.listAdmin();
+  list(
+    @Query('audienceType') audienceType?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.announcements.listAdmin({ audienceType, page, limit });
   }
 
   @Get(':id')

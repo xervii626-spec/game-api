@@ -5,7 +5,9 @@ import { filter, map } from 'rxjs/operators';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { AdminEventsService } from '../admin-events/admin-events.service';
+import { AgentEventsService } from '../agent/agent-events.service';
 import { formatMoney, toDecimal } from '../common/utils/money.util';
+import { parsePagination } from '../common/utils/pagination.util';
 
 export type BigWinPublicItem = {
   id: number;
@@ -24,6 +26,7 @@ export class BigWinService {
     private readonly prisma: PrismaService,
     private readonly settings: SettingsService,
     private readonly adminEvents: AdminEventsService,
+    private readonly agentEvents: AgentEventsService,
   ) {}
 
   /** After a successful RGS win (deposit). Never throw into RGS path. */
@@ -41,6 +44,10 @@ export class BigWinService {
       const amountMmk = toDecimal(this.settings.usdToMmk(amountUsd, rate));
       const threshold = toDecimal(await this.settings.getBigWinThresholdMmk());
       if (amountMmk.lt(threshold)) return;
+
+      const matched =
+        (await this.settings.matchBigWinThresholdMmk(amountMmk.toFixed(2))) ??
+        threshold.toFixed(2);
 
       const player = await this.prisma.player.findUnique({
         where: { id: params.playerId },
@@ -68,12 +75,49 @@ export class BigWinService {
 
       const item = this.toPublic(row);
       this.subject.next(item);
-      this.adminEvents.emit('big_win', 'big_win');
+
+      const payload = {
+        id: row.id,
+        playerId: player.id,
+        username: player.username,
+        nickname: player.nickname,
+        amountMmk: amountMmk.toFixed(2),
+        thresholdMmk: matched,
+        agentId: player.agentId,
+        gameId: row.gameId,
+      };
+
+      this.adminEvents.emitBigWin(payload);
+
+      if (player.agentId) {
+        const audience = await this.resolveAgentAudience(player.agentId);
+        this.agentEvents.emitBigWin(audience, {
+          id: payload.id,
+          playerId: payload.playerId,
+          username: payload.username,
+          nickname: payload.nickname,
+          amountMmk: payload.amountMmk,
+          thresholdMmk: payload.thresholdMmk,
+          gameId: payload.gameId,
+        });
+      }
     } catch (e) {
       this.log.warn(
         `Big win record failed: ${e instanceof Error ? e.message : String(e)}`,
       );
     }
+  }
+
+  /** Owning agent + master parent (if sub). */
+  private async resolveAgentAudience(agentId: number): Promise<number[]> {
+    const agent = await this.prisma.adminUser.findUnique({
+      where: { id: agentId },
+      select: { id: true, parentId: true },
+    });
+    if (!agent) return [agentId];
+    const ids = [agent.id];
+    if (agent.parentId) ids.push(agent.parentId);
+    return ids;
   }
 
   async listRecent(limit = 20) {
@@ -89,14 +133,29 @@ export class BigWinService {
     };
   }
 
-  async listForAgentIds(agentIds: number[], limit = 30) {
-    const take = Math.min(Math.max(limit, 1), 50);
-    const rows = await this.prisma.bigWinEvent.findMany({
-      where: { agentId: { in: agentIds } },
-      orderBy: { id: 'desc' },
-      take,
+  async listForAgentIds(
+    agentIds: number[],
+    params: { page?: number | string; limit?: number | string } = {},
+  ) {
+    const { page, limit: take, skip } = parsePagination(params, {
+      limit: 30,
+      maxLimit: 100,
     });
+    const [rows, total] = await Promise.all([
+      this.prisma.bigWinEvent.findMany({
+        where: { agentId: { in: agentIds } },
+        orderBy: { id: 'desc' },
+        skip,
+        take,
+      }),
+      this.prisma.bigWinEvent.count({
+        where: { agentId: { in: agentIds } },
+      }),
+    ]);
     return {
+      page,
+      limit: take,
+      total,
       items: rows.map((r) => ({
         id: r.id,
         playerId: r.playerId,
@@ -105,6 +164,41 @@ export class BigWinService {
         amountUsd: r.amountUsd.toString(),
         amountMmk: r.amountMmk.toString(),
         gameId: r.gameId,
+        createdAt: r.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  async listAdmin(params: { page?: number | string; limit?: number | string } = {}) {
+    const { page, limit, skip } = parsePagination(params, { maxLimit: 100 });
+    const [rows, total] = await Promise.all([
+      this.prisma.bigWinEvent.findMany({
+        orderBy: { id: 'desc' },
+        skip,
+        take: limit,
+        include: {
+          player: {
+            select: { id: true, username: true, nickname: true, agentId: true },
+          },
+        },
+      }),
+      this.prisma.bigWinEvent.count(),
+    ]);
+
+    return {
+      page,
+      limit,
+      total,
+      items: rows.map((r) => ({
+        id: r.id,
+        playerId: r.playerId,
+        username: r.username,
+        nickname: r.nickname,
+        amountUsd: r.amountUsd.toString(),
+        amountMmk: r.amountMmk.toString(),
+        rateUsed: r.rateUsed.toString(),
+        gameId: r.gameId,
+        agentId: r.agentId,
         createdAt: r.createdAt.toISOString(),
       })),
     };

@@ -43,5 +43,17 @@ export default () => ({
    * MMK = show MMK in-game; wallet DB stays USD and we FX at the RGS boundary.
    */
   rgsDisplayCurrency: (process.env.RGS_DISPLAY_CURRENCY ?? 'MMK').toUpperCase(),
+  /** Public API base for local media URLs (no trailing slash) */
+  publicApiUrl: (process.env.PUBLIC_API_URL ?? '').replace(/\/$/, ''),
+  s3: {
+    bucket: process.env.S3_BUCKET ?? '',
+    region: process.env.S3_REGION ?? 'ap-southeast-1',
+    accessKeyId: process.env.S3_ACCESS_KEY_ID ?? '',
+    secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? '',
+    /** Optional custom endpoint (Cloudflare R2 / MinIO) */
+    endpoint: process.env.S3_ENDPOINT ?? '',
+    /** Public CDN / bucket URL prefix for uploaded objects */
+    publicBaseUrl: (process.env.S3_PUBLIC_BASE_URL ?? '').replace(/\/$/, ''),
+  },
   isProd: isProd(),
 });

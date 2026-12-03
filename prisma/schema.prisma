@@ -22,6 +22,8 @@ model Player {
   updatedAt    DateTime @updatedAt @map("updated_at")
 
   agent            AdminUser? @relation("AgentPlayers", fields: [agentId], references: [id])
+  pushTokens       PlayerPushToken[]
+  notifications    PlayerNotification[]
   wallet           Wallet?
   sessions         Session[]
   authSessions     AuthSession[]
@@ -103,6 +105,8 @@ model Transaction {
   typeId                  Int      @map("type_id")
   direction               String   @db.VarChar(20)
   amount                  Decimal  @db.Decimal(18, 4)
+  /// Portion of a normal-play bet taken from bonusMoney (rest from realBalance)
+  bonusPortion            Decimal  @default(0) @map("bonus_portion") @db.Decimal(18, 4)
   currency                String   @db.Char(3)
   gameId                  Int?     @map("game_id")
   bonusDefId              Int?     @map("bonus_def_id")
@@ -145,6 +149,8 @@ model AdminUser {
   username     String   @unique @db.VarChar(50)
   passwordHash String   @map("password_hash")
   displayName  String   @map("display_name") @db.VarChar(100)
+  /// Contact phone (master/sub agents)
+  phone        String?  @db.VarChar(30)
   /// admin | master_agent | sub_agent
   role         String   @default("admin") @db.VarChar(20)
   isActive     Boolean  @default(true) @map("is_active")
@@ -158,7 +164,9 @@ model AdminUser {
   players         Player[]    @relation("AgentPlayers")
   sessions        AdminAuthSession[]
   ledgers         WalletLedger[]
-  paymentReviews  PaymentRequest[]
+  paymentReviews       PaymentRequest[] @relation("PaymentReviewer")
+  ownedPaymentRequests PaymentRequest[] @relation("PaymentOwnerAgent")
+  paymentMethods       AgentPaymentMethod[]
   agentPaymentsRequested AgentPaymentRequest[] @relation("AgentPaymentRequester")
   agentPaymentsAsMaster  AgentPaymentRequest[] @relation("AgentPaymentMaster")
   agentPaymentsReviewed  AgentPaymentRequest[] @relation("AgentPaymentReviewer")
@@ -166,6 +174,31 @@ model AdminUser {
   @@index([role, isActive])
   @@index([parentId])
   @@map("admin_users")
+}
+
+/// Agent-defined deposit/withdraw channels shown to their players
+model AgentPaymentMethod {
+  id          Int      @id @default(autoincrement())
+  agentId     Int      @map("agent_id")
+  /// deposit | withdraw
+  type        String   @db.VarChar(20)
+  /// Display name e.g. KBZPay, WavePay
+  name        String   @db.VarChar(80)
+  /// Uploaded logo image URL (optional — initials shown when empty)
+  logoUrl     String?  @map("logo_url") @db.VarChar(500)
+  /// Deposit receive phone (required for deposit; optional for withdraw)
+  phone       String?  @db.VarChar(30)
+  accountName String?  @map("account_name") @db.VarChar(100)
+  isActive    Boolean  @default(true) @map("is_active")
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  agent    AdminUser        @relation(fields: [agentId], references: [id])
+  payments PaymentRequest[]
+
+  @@index([agentId, type, isActive])
+  @@map("agent_payment_methods")
 }
 
 model AdminAuthSession {
@@ -195,13 +228,14 @@ model PlatformSetting {
   @@map("platform_settings")
 }
 
-/// Admin-defined dynamic quest (bet goals → play-only bonus)
+/// Admin-defined daily quests (fixed goal types → play-only bonus)
 model Quest {
   id           Int      @id @default(autoincrement())
   title        String   @db.VarChar(120)
   description  String?  @db.VarChar(255)
-  /// bet_count | bet_amount_usd
+  /// bet | win | deposit | login
   goalType     String   @map("goal_type") @db.VarChar(30)
+  /// MMK for bet/win/deposit · day count for login
   targetValue  Decimal  @map("target_value") @db.Decimal(18, 4)
   rewardUsd    Decimal  @map("reward_usd") @db.Decimal(18, 4)
   isActive     Boolean  @default(true) @map("is_active")
@@ -218,7 +252,11 @@ model QuestProgress {
   id             Int       @id @default(autoincrement())
   playerId       Int       @map("player_id")
   questId        Int       @map("quest_id")
+  /// Yangon YYYY-MM-DD for bet/win/deposit · "streak" for login
+  periodKey      String    @default("legacy") @map("period_key") @db.VarChar(16)
   progressValue  Decimal   @default(0) @map("progress_value") @db.Decimal(18, 4)
+  /// Last Yangon day counted (login streak)
+  lastEventDate  String?   @map("last_event_date") @db.Char(10)
   /// active | claimable | claimed
   status         String    @default("active") @db.VarChar(20)
   claimedAt      DateTime? @map("claimed_at")
@@ -229,7 +267,7 @@ model QuestProgress {
   player Player @relation(fields: [playerId], references: [id])
   quest  Quest  @relation(fields: [questId], references: [id])
 
-  @@unique([playerId, questId])
+  @@unique([playerId, questId, periodKey])
   @@index([playerId, status])
   @@index([questId])
   @@map("quest_progress")
@@ -265,6 +303,19 @@ model LeaderboardStat {
   @@index([period, periodKey, agentId, netUsd(sort: Desc)])
   @@index([period, periodKey, agentId, biggestWinUsd(sort: Desc)])
   @@map("leaderboard_stats")
+}
+
+/// Admin-managed MMK thresholds — win ≥ any active amount triggers big-win
+model BigWinThreshold {
+  id        Int      @id @default(autoincrement())
+  amountMmk Decimal  @unique @map("amount_mmk") @db.Decimal(18, 2)
+  label     String?  @db.VarChar(40)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([isActive, amountMmk])
+  @@map("big_win_thresholds")
 }
 
 /// Public big-win ticker events (win ≥ admin MMK threshold)
@@ -310,13 +361,17 @@ model BonusClaim {
 model PaymentRequest {
   id           Int       @id @default(autoincrement())
   playerId     Int       @map("player_id")
+  /// Owning agent who reviews this request
+  agentId      Int?      @map("agent_id")
+  methodId     Int?      @map("method_id")
   type         String    @db.VarChar(20) // deposit | withdraw
   status       String    @default("pending") @db.VarChar(20) // pending | approved | rejected | cancelled
   amountMmk    Decimal   @map("amount_mmk") @db.Decimal(18, 2)
   amountUsd    Decimal   @map("amount_usd") @db.Decimal(18, 4)
   rateUsed     Decimal   @map("rate_used") @db.Decimal(18, 4) // MMK per 1 USD at request time
-  method       String?   @db.VarChar(50) // kbz | wave | bank | cash | ...
-  reference    String?   @db.VarChar(100) // slip / txn ref
+  method       String?   @db.VarChar(80) // snapshot of method name
+  methodPhone  String?   @map("method_phone") @db.VarChar(30) // deposit receive phone snapshot
+  reference    String?   @db.VarChar(100) // slip / txn ref / withdraw phone
   playerNote   String?   @map("player_note") @db.VarChar(255)
   adminId      Int?      @map("admin_id")
   adminNote    String?   @map("admin_note") @db.VarChar(255)
@@ -325,10 +380,13 @@ model PaymentRequest {
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
-  player Player     @relation(fields: [playerId], references: [id])
-  admin  AdminUser? @relation(fields: [adminId], references: [id])
+  player        Player               @relation(fields: [playerId], references: [id])
+  agent         AdminUser?           @relation("PaymentOwnerAgent", fields: [agentId], references: [id])
+  paymentMethod AgentPaymentMethod?  @relation(fields: [methodId], references: [id])
+  admin         AdminUser?           @relation("PaymentReviewer", fields: [adminId], references: [id])
 
   @@index([playerId, createdAt(sort: Desc)])
+  @@index([agentId, status, createdAt(sort: Desc)])
   @@index([status, createdAt(sort: Desc)])
   @@index([type, status])
   @@index([adminId, reviewedAt(sort: Desc)])
@@ -386,13 +444,17 @@ model AuditLog {
   @@map("audit_logs")
 }
 
-/// Platform broadcast to all players (fan-out via batch worker)
+/// Platform broadcast to players (fan-out via batch worker)
 model Announcement {
   id               Int       @id @default(autoincrement())
   name             String    @db.VarChar(120)
   description      String    @db.VarChar(1000)
   /// queued | sending | done | failed
   status           String    @default("queued") @db.VarChar(20)
+  /// all | master | sub
+  audienceType     String    @default("all") @map("audience_type") @db.VarChar(20)
+  /// master_agent or sub_agent id when audienceType != all
+  targetAgentId    Int?      @map("target_agent_id")
   createdByAdminId Int?      @map("created_by_admin_id")
   totalTargets     Int       @default(0) @map("total_targets")
   deliveredCount   Int       @default(0) @map("delivered_count")
@@ -407,6 +469,7 @@ model Announcement {
 
   @@index([status, createdAt(sort: Desc)])
   @@index([createdAt(sort: Desc)])
+  @@index([audienceType, createdAt(sort: Desc)])
   @@map("announcements")
 }
 
@@ -425,6 +488,61 @@ model AnnouncementDelivery {
   @@index([playerId, readAt])
   @@index([announcementId, id])
   @@map("announcement_deliveries")
+}
+
+/// Expo push token per player device (announcement push only)
+model PlayerPushToken {
+  id         Int      @id @default(autoincrement())
+  playerId   Int      @map("player_id")
+  /// ExpoPushToken[...] — unique per device install
+  token      String   @unique @db.VarChar(255)
+  /// ios | android | web
+  platform   String   @db.VarChar(20)
+  deviceId   String?  @map("device_id") @db.VarChar(120)
+  isActive   Boolean  @default(true) @map("is_active")
+  lastSeenAt DateTime @default(now()) @map("last_seen_at")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@index([playerId, isActive])
+  @@map("player_push_tokens")
+}
+
+/// In-app player notifications (payment results etc. — no device push)
+model PlayerNotification {
+  id        Int       @id @default(autoincrement())
+  playerId  Int       @map("player_id")
+  /// payment (extensible: bonus, quest, ...)
+  type      String    @db.VarChar(30)
+  title     String    @db.VarChar(120)
+  body      String    @db.VarChar(500)
+  /// e.g. payment_request | agent_payment_request
+  refType   String?   @map("ref_type") @db.VarChar(40)
+  refId     Int?      @map("ref_id")
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@index([playerId, createdAt(sort: Desc)])
+  @@index([playerId, readAt])
+  @@map("player_notifications")
+}
+
+/// Lobby banner ads (image-only)
+model AdBanner {
+  id        Int      @id @default(autoincrement())
+  imageUrl  String   @map("image_url") @db.VarChar(500)
+  imageKey  String?  @map("image_key") @db.VarChar(255)
+  sortOrder Int      @default(0) @map("sort_order")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([isActive, sortOrder, id])
+  @@map("ad_banners")
 }
 
 /// Admin-managed FAQ entries for the FAQ chat bot

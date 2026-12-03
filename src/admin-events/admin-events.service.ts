@@ -3,10 +3,22 @@ import { Observable, Subject } from 'rxjs';
 import { filter, map } from 'rxjs/operators';
 import { createOpaqueToken, hashToken } from '../common/utils/token-hash.util';
 
+export type AdminBigWinPayload = {
+  id: number;
+  playerId: number;
+  username: string;
+  nickname: string;
+  amountMmk: string;
+  thresholdMmk: string;
+  agentId: number | null;
+  gameId: number | null;
+};
+
 export type AdminRealtimeEvent = {
   type: 'activity' | 'payment' | 'rate' | 'big_win';
   action?: string;
   at: string;
+  payload?: AdminBigWinPayload;
 };
 
 type SseTicket = {
@@ -55,11 +67,12 @@ export class AdminEventsService {
     }
   }
 
-  emit(type: AdminRealtimeEvent['type'], action?: string) {
+  emit(type: AdminRealtimeEvent['type'], action?: string, payload?: AdminBigWinPayload) {
     this.subject.next({
       type,
       action,
       at: new Date().toISOString(),
+      payload,
     });
   }
 
@@ -80,6 +93,10 @@ export class AdminEventsService {
 
   emitRate() {
     this.emit('rate', 'rate.updated');
+  }
+
+  emitBigWin(payload: AdminBigWinPayload) {
+    this.emit('big_win', 'big_win', payload);
   }
 
   stream(): Observable<MessageEvent> {

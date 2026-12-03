@@ -1,11 +1,13 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -24,8 +26,12 @@ export class AdminQuestsController {
   constructor(private readonly quests: QuestService) {}
 
   @Get()
-  list() {
-    return this.quests.listAdmin();
+  list(
+    @Query('active') active?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.quests.listAdmin({ active, page, limit });
   }
 
   @Post()
@@ -41,5 +47,10 @@ export class AdminQuestsController {
   @Patch(':id/deactivate')
   deactivate(@Param('id', ParseIntPipe) id: number) {
     return this.quests.setActive(id, false);
+  }
+
+  @Delete(':id')
+  remove(@Param('id', ParseIntPipe) id: number) {
+    return this.quests.remove(id);
   }
 }

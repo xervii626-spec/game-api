@@ -1,4 +1,12 @@
-import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import {
+  IsInt,
+  IsOptional,
+  IsPositive,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class CreatePaymentDto {
   /** MMK amount player pays (deposit) or wants to receive (withdraw) */
@@ -8,9 +16,15 @@ export class CreatePaymentDto {
   })
   amountMmk!: string;
 
+  /** Agent payment method chosen by the player */
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  methodId!: number;
+
   @IsOptional()
   @IsString()
-  @MaxLength(50)
+  @MaxLength(80)
   method?: string;
 
   @IsOptional()

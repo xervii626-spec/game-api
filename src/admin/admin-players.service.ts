@@ -69,7 +69,26 @@ export class AdminPlayersService {
         skip,
         take: limit,
         orderBy: { id: 'desc' },
-        include: { wallet: true },
+        include: {
+          wallet: true,
+          agent: {
+            select: {
+              id: true,
+              username: true,
+              displayName: true,
+              role: true,
+              parentId: true,
+              parent: {
+                select: {
+                  id: true,
+                  username: true,
+                  displayName: true,
+                  role: true,
+                },
+              },
+            },
+          },
+        },
       }),
       this.prisma.player.count({ where }),
     ]);
@@ -78,23 +97,7 @@ export class AdminPlayersService {
       page,
       limit,
       total,
-      items: items.map((p) => ({
-        id: p.id,
-        username: p.username,
-        nickname: p.nickname,
-        currency: p.currency,
-        country: p.country,
-        isBlocked: p.isBlocked,
-        createdAt: p.createdAt,
-        wallet: p.wallet
-          ? {
-              realBalance: p.wallet.realBalance.toString(),
-              bonusMoney: p.wallet.bonusMoney.toString(),
-              frozenMoney: p.wallet.frozenMoney.toString(),
-              bonusWin: p.wallet.bonusWin.toString(),
-            }
-          : null,
-      })),
+      items: items.map((p) => this.toListItem(p)),
     };
   }
 
@@ -284,13 +287,28 @@ export class AdminPlayersService {
     country: string | null;
     isBlocked: boolean;
     createdAt: Date;
+    agentId?: number | null;
     wallet: {
       realBalance: Prisma.Decimal;
       bonusMoney: Prisma.Decimal;
       frozenMoney: Prisma.Decimal;
       bonusWin: Prisma.Decimal;
     } | null;
+    agent?: {
+      id: number;
+      username: string;
+      displayName: string;
+      role: string;
+      parentId: number | null;
+      parent: {
+        id: number;
+        username: string;
+        displayName: string;
+        role: string;
+      } | null;
+    } | null;
   }) {
+    const agents = this.resolveAgentColumns(p.agent ?? null);
     return {
       id: p.id,
       username: p.username,
@@ -299,6 +317,11 @@ export class AdminPlayersService {
       country: p.country,
       isBlocked: p.isBlocked,
       createdAt: p.createdAt,
+      agentId: p.agentId ?? p.agent?.id ?? null,
+      masterAgentId: agents.masterAgentId,
+      masterAgentName: agents.masterAgentName,
+      subAgentId: agents.subAgentId,
+      subAgentName: agents.subAgentName,
       wallet: p.wallet
         ? {
             realBalance: p.wallet.realBalance.toString(),
@@ -307,6 +330,50 @@ export class AdminPlayersService {
             bonusWin: p.wallet.bonusWin.toString(),
           }
         : null,
+    };
+  }
+
+  private resolveAgentColumns(
+    agent: {
+      id: number;
+      username: string;
+      displayName: string;
+      role: string;
+      parentId: number | null;
+      parent: {
+        id: number;
+        username: string;
+        displayName: string;
+        role: string;
+      } | null;
+    } | null,
+  ) {
+    if (!agent) {
+      return {
+        masterAgentId: null as number | null,
+        masterAgentName: null as string | null,
+        subAgentId: null as number | null,
+        subAgentName: null as string | null,
+      };
+    }
+    const label = (a: { displayName: string; username: string }) =>
+      a.displayName?.trim() || a.username;
+
+    if (agent.role === 'sub_agent') {
+      return {
+        masterAgentId: agent.parent?.id ?? agent.parentId,
+        masterAgentName: agent.parent ? label(agent.parent) : null,
+        subAgentId: agent.id,
+        subAgentName: label(agent),
+      };
+    }
+
+    // master_agent (or unexpected role treated as master owner)
+    return {
+      masterAgentId: agent.id,
+      masterAgentName: label(agent),
+      subAgentId: null as number | null,
+      subAgentName: null as string | null,
     };
   }
 

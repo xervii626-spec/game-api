@@ -11,8 +11,10 @@ import { PlayersService } from '../players/players.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { WalletBalanceService } from '../wallet/wallet-balance.service';
 import { BonusService } from '../bonus/bonus.service';
+import { QuestProgressService } from '../quest/quest-progress.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { JwtPayload } from '../common/decorators/current-user.decorator';
 import {
   createOpaqueToken,
@@ -28,6 +30,7 @@ export class AuthService {
     private readonly config: ConfigService,
     private readonly balances: WalletBalanceService,
     private readonly bonus: BonusService,
+    private readonly questProgress: QuestProgressService,
   ) {}
 
   health() {
@@ -70,6 +73,8 @@ export class AuthService {
     const auth = await this.issueTokenPair(player.id, player.username);
     // Indexed unique lookup (+ memory/Redis cache) — drives post-login claim modal
     const dailyLogin = await this.bonus.dailyLoginStatus(player.id);
+    // Login-streak quests (separate from daily login bonus)
+    void this.questProgress.onLogin(player.id);
     return {
       accessToken: auth.accessToken,
       refreshToken: auth.refreshToken,
@@ -128,6 +133,38 @@ export class AuthService {
       where: { jti: user.jti, isActive: true },
       data: { isActive: false, refreshTokenHash: null },
     });
+    return { success: true };
+  }
+
+  async changePassword(user: JwtPayload, dto: ChangePasswordDto) {
+    const player = await this.players.findById(user.sub);
+    if (!player.passwordHash) {
+      throw new BadRequestException('Password login is not set for this account');
+    }
+
+    const same = await bcrypt.compare(dto.newPassword, player.passwordHash);
+    if (same) {
+      throw new BadRequestException(
+        'New password must be different from current password',
+      );
+    }
+
+    const passwordHash = await bcrypt.hash(dto.newPassword, 10);
+    await this.prisma.player.update({
+      where: { id: player.id },
+      data: { passwordHash },
+    });
+
+    // Invalidate other sessions; keep the current one so the user stays logged in
+    await this.prisma.authSession.updateMany({
+      where: {
+        playerId: player.id,
+        isActive: true,
+        NOT: { jti: user.jti },
+      },
+      data: { isActive: false, refreshTokenHash: null },
+    });
+
     return { success: true };
   }
 

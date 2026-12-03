@@ -7,6 +7,9 @@ import {
   MinLength,
 } from 'class-validator';
 
+export const QUEST_GOAL_TYPES = ['bet', 'win', 'deposit', 'login'] as const;
+export type QuestGoalType = (typeof QUEST_GOAL_TYPES)[number];
+
 export class CreateQuestDto {
   @IsString()
   @MinLength(3)
@@ -18,18 +21,20 @@ export class CreateQuestDto {
   @MaxLength(255)
   description?: string;
 
-  @IsIn(['bet_count', 'bet_amount_usd'])
-  goalType!: 'bet_count' | 'bet_amount_usd';
+  @IsIn(QUEST_GOAL_TYPES)
+  goalType!: QuestGoalType;
 
+  /** MMK for bet/win/deposit · days for login */
   @IsString()
-  @Matches(/^\d+(\.\d{1,4})?$/, {
-    message: 'targetValue must be a positive number (max 4 decimals)',
+  @Matches(/^\d+(\.\d{1,2})?$/, {
+    message: 'targetValue must be a positive number (max 2 decimals)',
   })
   targetValue!: string;
 
+  /** Reward in MMK (converted to USD bonus at create/claim rate) */
   @IsString()
-  @Matches(/^\d+(\.\d{1,4})?$/, {
-    message: 'rewardUsd must be a positive number (max 4 decimals)',
+  @Matches(/^\d+(\.\d{1,2})?$/, {
+    message: 'rewardMmk must be a positive number (max 2 decimals)',
   })
-  rewardUsd!: string;
+  rewardMmk!: string;
 }

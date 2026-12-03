@@ -1,13 +1,25 @@
 import { Injectable } from '@nestjs/common';
 import { Observable, Subject } from 'rxjs';
 import { filter, map } from 'rxjs/operators';
+import { PrismaService } from '../prisma/prisma.service';
 import { createOpaqueToken, hashToken } from '../common/utils/token-hash.util';
 
+export type AgentBigWinPayload = {
+  id: number;
+  playerId: number;
+  username: string;
+  nickname: string;
+  amountMmk: string;
+  thresholdMmk: string;
+  gameId: number | null;
+};
+
 export type AgentRealtimeEvent = {
-  type: 'payment' | 'activity';
+  type: 'payment' | 'activity' | 'big_win';
   action?: string;
   at: string;
   audienceAgentIds: number[];
+  payload?: AgentBigWinPayload;
 };
 
 type SseTicket = {
@@ -20,6 +32,13 @@ type SseTicket = {
 export class AgentEventsService {
   private readonly subject = new Subject<AgentRealtimeEvent>();
   private readonly tickets = new Map<string, SseTicket>();
+  /** agentId → parentId (null = master / no parent) */
+  private readonly parentCache = new Map<number, number | null>();
+  private activityTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingActivityAudience = new Set<number>();
+  private pendingActivityAction: string | null = null;
+
+  constructor(private readonly prisma: PrismaService) {}
 
   issueSseTicket(agentId: number, ttlSec = 60): { ticket: string; expiresAt: string } {
     this.pruneTickets();
@@ -52,6 +71,22 @@ export class AgentEventsService {
     }
   }
 
+  /** Owning agent + master parent (if sub). */
+  async audienceForPlayerAgent(
+    agentId: number | null | undefined,
+  ): Promise<number[]> {
+    if (!agentId) return [];
+    if (!this.parentCache.has(agentId)) {
+      const agent = await this.prisma.adminUser.findUnique({
+        where: { id: agentId },
+        select: { parentId: true },
+      });
+      this.parentCache.set(agentId, agent?.parentId ?? null);
+    }
+    const parentId = this.parentCache.get(agentId) ?? null;
+    return parentId ? [agentId, parentId] : [agentId];
+  }
+
   /** Instant payment push to master + requester. */
   emitPayment(audienceAgentIds: number[], action = 'payment') {
     const unique = [...new Set(audienceAgentIds.filter((id) => id > 0))];
@@ -64,6 +99,48 @@ export class AgentEventsService {
     });
   }
 
+  /** Big win to owning agent (+ master if sub). */
+  emitBigWin(audienceAgentIds: number[], payload: AgentBigWinPayload) {
+    const unique = [...new Set(audienceAgentIds.filter((id) => id > 0))];
+    if (!unique.length) return;
+    this.subject.next({
+      type: 'big_win',
+      action: 'big_win',
+      at: new Date().toISOString(),
+      audienceAgentIds: unique,
+      payload,
+    });
+  }
+
+  /**
+   * Batched bet/win activity push (≈1.5s) so RGS bursts don't flood agents.
+   * Resolves owning agent + master from player.agentId.
+   */
+  async emitActivityForPlayerAgent(
+    agentId: number | null | undefined,
+    action = 'transaction',
+  ) {
+    const audience = await this.audienceForPlayerAgent(agentId);
+    if (!audience.length) return;
+    for (const id of audience) this.pendingActivityAudience.add(id);
+    this.pendingActivityAction = action;
+    if (this.activityTimer) return;
+    this.activityTimer = setTimeout(() => {
+      const ids = [...this.pendingActivityAudience];
+      this.pendingActivityAudience.clear();
+      const a = this.pendingActivityAction ?? 'transaction';
+      this.pendingActivityAction = null;
+      this.activityTimer = null;
+      if (!ids.length) return;
+      this.subject.next({
+        type: 'activity',
+        action: a,
+        at: new Date().toISOString(),
+        audienceAgentIds: ids,
+      });
+    }, 1500);
+  }
+
   streamForAgent(agentId: number): Observable<MessageEvent> {
     return this.subject.asObservable().pipe(
       filter((ev) => ev.audienceAgentIds.includes(agentId)),
@@ -74,6 +151,7 @@ export class AgentEventsService {
               type: payload.type,
               action: payload.action,
               at: payload.at,
+              payload: payload.payload,
             },
           }) as MessageEvent,
       ),

@@ -1,5 +1,8 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { AgentScopeService } from '../agent/agent-scope.service';
+import { PushService } from '../push/push.service';
 
 const BATCH_SIZE = 500;
 
@@ -8,7 +11,11 @@ export class AnnouncementWorkerService implements OnModuleInit {
   private readonly log = new Logger(AnnouncementWorkerService.name);
   private readonly running = new Set<number>();
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly agentScope: AgentScopeService,
+    private readonly push: PushService,
+  ) {}
 
   async onModuleInit() {
     try {
@@ -38,10 +45,41 @@ export class AnnouncementWorkerService implements OnModuleInit {
     });
   }
 
+  private async playerFilter(
+    audienceType: string,
+    targetAgentId: number | null,
+  ): Promise<Prisma.PlayerWhereInput> {
+    const base: Prisma.PlayerWhereInput = { isBlocked: false };
+    if (audienceType === 'all' || !targetAgentId) return base;
+    if (audienceType === 'sub') {
+      return { ...base, agentId: targetAgentId };
+    }
+    // master — whole tree
+    const agentIds = await this.agentScope.agentIdsInTree(targetAgentId);
+    return { ...base, agentId: { in: agentIds } };
+  }
+
   private async run(announcementId: number) {
     try {
+      const ann = await this.prisma.announcement.findUnique({
+        where: { id: announcementId },
+        select: {
+          id: true,
+          name: true,
+          description: true,
+          audienceType: true,
+          targetAgentId: true,
+        },
+      });
+      if (!ann) return;
+
+      const audienceWhere = await this.playerFilter(
+        ann.audienceType,
+        ann.targetAgentId,
+      );
+
       const totalTargets = await this.prisma.player.count({
-        where: { isBlocked: false },
+        where: audienceWhere,
       });
 
       await this.prisma.announcement.update({
@@ -53,7 +91,6 @@ export class AnnouncementWorkerService implements OnModuleInit {
         },
       });
 
-      // Cursor-based batches — no N+1 player lookups
       for (;;) {
         const row = await this.prisma.announcement.findUnique({
           where: { id: announcementId },
@@ -63,7 +100,7 @@ export class AnnouncementWorkerService implements OnModuleInit {
 
         const players = await this.prisma.player.findMany({
           where: {
-            isBlocked: false,
+            ...audienceWhere,
             id: { gt: row.cursorPlayerId },
           },
           select: { id: true },
@@ -93,6 +130,20 @@ export class AnnouncementWorkerService implements OnModuleInit {
             deliveredCount,
           },
         });
+
+        // Device push for this delivered batch (announcements only).
+        // Cursor already advanced, so a crash here never double-pushes.
+        void this.push.sendToPlayers(
+          players.map((p) => p.id),
+          {
+            title: ann.name,
+            body:
+              ann.description.length > 180
+                ? `${ann.description.slice(0, 177)}...`
+                : ann.description,
+            data: { type: 'announcement', announcementId },
+          },
+        );
       }
 
       const deliveredCount = await this.prisma.announcementDelivery.count({

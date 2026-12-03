@@ -15,6 +15,7 @@ import { AgentScopeService } from './agent-scope.service';
 import { CreateSubAgentDto } from './dto/create-sub-agent.dto';
 import { CreateAgentPlayerDto } from './dto/create-agent-player.dto';
 import { CreateMasterAgentDto } from './dto/create-master-agent.dto';
+import { UpdateMasterAgentDto } from './dto/update-master-agent.dto';
 import { AdminJwtPayload } from '../admin/admin-jwt.strategy';
 import { BigWinService } from '../big-win/big-win.service';
 import {
@@ -23,6 +24,7 @@ import {
 } from '../leaderboard/leaderboard.service';
 import { LeaderboardPeriod } from '../leaderboard/leaderboard-period';
 import { formatMoney, toDecimal } from '../common/utils/money.util';
+import { parsePagination } from '../common/utils/pagination.util';
 
 @Injectable()
 export class AgentService {
@@ -40,6 +42,9 @@ export class AgentService {
 
   async createMasterAgent(dto: CreateMasterAgentDto) {
     const username = dto.username.trim();
+    const phone = normalizePhone(dto.phone);
+    if (!phone) throw new BadRequestException('Phone number is required');
+
     const exists = await this.prisma.adminUser.findUnique({
       where: { username },
     });
@@ -49,6 +54,7 @@ export class AgentService {
       data: {
         username,
         displayName: dto.displayName.trim(),
+        phone,
         role: 'master_agent',
         passwordHash: await bcrypt.hash(dto.password, 10),
         parentId: null,
@@ -59,37 +65,123 @@ export class AgentService {
       id: row.id,
       username: row.username,
       displayName: row.displayName,
+      phone: row.phone,
       role: row.role,
       isActive: row.isActive,
       createdAt: row.createdAt,
+      subAgentCount: 0,
+      directPlayerCount: 0,
     };
   }
 
-  async listMasterAgents() {
-    const rows = await this.prisma.adminUser.findMany({
-      where: { role: 'master_agent' },
-      orderBy: { id: 'desc' },
-      select: {
-        id: true,
-        username: true,
-        displayName: true,
-        role: true,
-        isActive: true,
-        createdAt: true,
-        _count: { select: { children: true, players: true } },
-      },
-    });
+  async listMasterAgents(params: {
+    search?: string;
+    active?: string;
+    page?: number | string;
+    limit?: number | string;
+  } = {}) {
+    const { page, limit, skip } = parsePagination(params);
+    const where: Prisma.AdminUserWhereInput = { role: 'master_agent' };
+
+    if (params.active === 'true') where.isActive = true;
+    if (params.active === 'false') where.isActive = false;
+
+    const q = params.search?.trim();
+    if (q) {
+      const asId = /^\d+$/.test(q) ? Number(q) : null;
+      where.OR = [
+        { username: { contains: q, mode: 'insensitive' } },
+        { displayName: { contains: q, mode: 'insensitive' } },
+        { phone: { contains: q, mode: 'insensitive' } },
+        ...(asId != null ? [{ id: asId }] : []),
+      ];
+    }
+
+    const [rows, total] = await Promise.all([
+      this.prisma.adminUser.findMany({
+        where,
+        orderBy: { id: 'desc' },
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          phone: true,
+          role: true,
+          isActive: true,
+          createdAt: true,
+          _count: { select: { children: true, players: true } },
+        },
+      }),
+      this.prisma.adminUser.count({ where }),
+    ]);
+
     return {
+      page,
+      limit,
+      total,
       items: rows.map((r) => ({
         id: r.id,
         username: r.username,
         displayName: r.displayName,
+        phone: r.phone,
         role: r.role,
         isActive: r.isActive,
         createdAt: r.createdAt,
         subAgentCount: r._count.children,
         directPlayerCount: r._count.players,
       })),
+    };
+  }
+
+  async updateMasterAgent(id: number, dto: UpdateMasterAgentDto) {
+    const row = await this.prisma.adminUser.findUnique({ where: { id } });
+    if (!row || row.role !== 'master_agent') {
+      throw new NotFoundException('Master agent not found');
+    }
+
+    const data: Prisma.AdminUserUpdateInput = {};
+    if (dto.displayName !== undefined) {
+      data.displayName = dto.displayName.trim();
+    }
+    if (dto.phone !== undefined) {
+      const phone = normalizePhone(dto.phone);
+      if (!phone) throw new BadRequestException('Phone number is required');
+      data.phone = phone;
+    }
+    if (dto.password) {
+      data.passwordHash = await bcrypt.hash(dto.password, 10);
+    }
+    if (Object.keys(data).length === 0) {
+      throw new BadRequestException('No fields to update');
+    }
+
+    const updated = await this.prisma.adminUser.update({
+      where: { id },
+      data,
+      select: {
+        id: true,
+        username: true,
+        displayName: true,
+        phone: true,
+        role: true,
+        isActive: true,
+        createdAt: true,
+        _count: { select: { children: true, players: true } },
+      },
+    });
+
+    return {
+      id: updated.id,
+      username: updated.username,
+      displayName: updated.displayName,
+      phone: updated.phone,
+      role: updated.role,
+      isActive: updated.isActive,
+      createdAt: updated.createdAt,
+      subAgentCount: updated._count.children,
+      directPlayerCount: updated._count.players,
     };
   }
 
@@ -178,6 +270,40 @@ export class AgentService {
     };
   }
 
+  /** Platform admin: all sub-agents (for announcement targeting). */
+  async listAllSubAgents() {
+    const rows = await this.prisma.adminUser.findMany({
+      where: { role: 'sub_agent' },
+      orderBy: { id: 'desc' },
+      select: {
+        id: true,
+        username: true,
+        displayName: true,
+        role: true,
+        isActive: true,
+        parentId: true,
+        parent: {
+          select: { id: true, username: true, displayName: true },
+        },
+        _count: { select: { players: true } },
+      },
+    });
+    return {
+      items: rows.map((r) => ({
+        id: r.id,
+        username: r.username,
+        displayName: r.displayName,
+        role: r.role,
+        isActive: r.isActive,
+        parentId: r.parentId,
+        parentName: r.parent
+          ? r.parent.displayName?.trim() || r.parent.username
+          : null,
+        playerCount: r._count.players,
+      })),
+    };
+  }
+
   // ─── Agents: players ───────────────────────────────────────
 
   async createPlayer(agent: AdminJwtPayload, dto: CreateAgentPlayerDto) {
@@ -217,7 +343,12 @@ export class AgentService {
     return this.serializePlayer(player);
   }
 
-  async listPlayers(agent: AdminJwtPayload, page = 1, limit = 50) {
+  async listPlayers(
+    agent: AdminJwtPayload,
+    page = 1,
+    limit = 50,
+    opts?: { search?: string; blocked?: string },
+  ) {
     const take = Math.min(Math.max(limit, 1), 100);
     const skip = (Math.max(page, 1) - 1) * take;
     const agentIds =
@@ -225,7 +356,24 @@ export class AgentService {
         ? await this.scope.agentIdsInTree(agent.sub)
         : [agent.sub];
 
-    const where = { agentId: { in: agentIds } };
+    const where: Prisma.PlayerWhereInput = {
+      agentId: { in: agentIds },
+    };
+
+    if (opts?.search) {
+      const q = opts.search.trim();
+      if (q) {
+        const asId = Number(q);
+        where.OR = [
+          { username: { contains: q, mode: 'insensitive' } },
+          { nickname: { contains: q, mode: 'insensitive' } },
+          ...(Number.isInteger(asId) && asId > 0 ? [{ id: asId }] : []),
+        ];
+      }
+    }
+    if (opts?.blocked === 'true') where.isBlocked = true;
+    if (opts?.blocked === 'false') where.isBlocked = false;
+
     const [items, total] = await Promise.all([
       this.prisma.player.findMany({
         where,
@@ -252,6 +400,11 @@ export class AgentService {
     amount: string,
     note?: string,
   ) {
+    if (agent.role !== 'master_agent') {
+      throw new ForbiddenException(
+        'Only master agents can adjust balances. Sub-agents must request deposit/withdraw.',
+      );
+    }
     const owned = await this.scope.assertPlayerOwned(
       agent.sub,
       agent.role,
@@ -295,29 +448,39 @@ export class AgentService {
   // ─── Win / Lose dashboard ──────────────────────────────────
 
   async winLoseSummary(agent: AdminJwtPayload) {
-    const playerIds = await this.scope.playerIdsForAgent(
-      agent.sub,
-      agent.role,
-    );
-    const mmkPerUsd = await this.settings.getMmkPerUsd();
+    const agentIds =
+      agent.role === 'master_agent'
+        ? await this.scope.agentIdsInTree(agent.sub)
+        : [agent.sub];
+    const playerScope = { agentId: { in: agentIds } };
 
-    if (playerIds.length === 0) {
-      return {
-        playerCount: 0,
-        totalBetUsd: '0',
-        totalWinUsd: '0',
-        totalBetMmk: '0.00',
-        totalWinMmk: '0.00',
-        netUsd: '0',
-        netMmk: '0.00',
-        mmkPerUsd,
-      };
-    }
-
-    const [betAgg, winAgg] = await Promise.all([
+    const [
+      playerCount,
+      mmkPerUsd,
+      pendingDeposits,
+      pendingWithdrawals,
+      betAgg,
+      winAgg,
+    ] = await Promise.all([
+      this.prisma.player.count({ where: playerScope }),
+      this.settings.getMmkPerUsd(),
+      this.prisma.paymentRequest.count({
+        where: {
+          status: 'pending',
+          type: 'deposit',
+          agentId: { in: agentIds },
+        },
+      }),
+      this.prisma.paymentRequest.count({
+        where: {
+          status: 'pending',
+          type: 'withdraw',
+          agentId: { in: agentIds },
+        },
+      }),
       this.prisma.transaction.aggregate({
         where: {
-          playerId: { in: playerIds },
+          player: playerScope,
           direction: 'withdraw',
           status: { not: 'rolled_back' },
         },
@@ -325,7 +488,7 @@ export class AgentService {
       }),
       this.prisma.transaction.aggregate({
         where: {
-          playerId: { in: playerIds },
+          player: playerScope,
           direction: 'deposit',
           status: { not: 'rolled_back' },
         },
@@ -333,12 +496,31 @@ export class AgentService {
       }),
     ]);
 
+    if (playerCount === 0) {
+      return {
+        playerCount: 0,
+        pendingDeposits,
+        pendingWithdrawals,
+        totalBetUsd: '0',
+        totalWinUsd: '0',
+        totalBetMmk: '0.00',
+        totalWinMmk: '0.00',
+        netUsd: '0',
+        netMmk: '0.00',
+        mmkPerUsd,
+        walletCurrency: 'USD',
+        displayCurrency: 'MMK',
+      };
+    }
+
     const totalBetUsd = (betAgg._sum.amount ?? new Prisma.Decimal(0)).toString();
     const totalWinUsd = (winAgg._sum.amount ?? new Prisma.Decimal(0)).toString();
     const net = toDecimal(totalWinUsd).minus(toDecimal(totalBetUsd));
 
     return {
-      playerCount: playerIds.length,
+      playerCount,
+      pendingDeposits,
+      pendingWithdrawals,
       totalBetUsd,
       totalWinUsd,
       totalBetMmk: this.settings.usdToMmk(totalBetUsd, mmkPerUsd),
@@ -346,6 +528,8 @@ export class AgentService {
       netUsd: formatMoney(net),
       netMmk: this.settings.usdToMmk(formatMoney(net), mmkPerUsd),
       mmkPerUsd,
+      walletCurrency: 'USD',
+      displayCurrency: 'MMK',
     };
   }
 
@@ -354,20 +538,16 @@ export class AgentService {
     page = 1,
     limit = 20,
   ) {
-    const playerIds = await this.scope.playerIdsForAgent(
-      agent.sub,
-      agent.role,
-    );
+    const agentIds =
+      agent.role === 'master_agent'
+        ? await this.scope.agentIdsInTree(agent.sub)
+        : [agent.sub];
     const take = Math.min(Math.max(limit, 1), 100);
     const skip = (Math.max(page, 1) - 1) * take;
     const mmkPerUsd = await this.settings.getMmkPerUsd();
 
-    if (playerIds.length === 0) {
-      return { page, limit: take, total: 0, mmkPerUsd, items: [] };
-    }
-
     const where: Prisma.TransactionWhereInput = {
-      playerId: { in: playerIds },
+      player: { agentId: { in: agentIds } },
       direction: { in: ['withdraw', 'deposit'] },
     };
 
@@ -391,6 +571,18 @@ export class AgentService {
       mmkPerUsd,
       items: rows.map((t) => {
         const amountUsd = t.amount.toString();
+        const activity =
+          t.direction === 'withdraw'
+            ? 'Bet'
+            : t.direction === 'deposit'
+              ? 'Win'
+              : t.direction;
+        const statusLabel =
+          t.status === 'rolled_back'
+            ? 'Rolled back'
+            : t.direction === 'deposit'
+              ? 'Win'
+              : 'Settled';
         const kind = t.direction === 'withdraw' ? 'Lose' : 'Win';
         return {
           id: t.id,
@@ -399,21 +591,24 @@ export class AgentService {
           username: t.player.username,
           nickname: t.player.nickname,
           kind,
+          activity,
+          direction: t.direction,
           amountUsd,
           amountMmk: this.settings.usdToMmk(amountUsd, mmkPerUsd),
           gameId: t.gameId,
           status: t.status,
+          statusLabel,
         };
       }),
     };
   }
 
-  async listBigWins(agent: AdminJwtPayload, limit = 30) {
+  async listBigWins(agent: AdminJwtPayload, page = 1, limit = 30) {
     const agentIds =
       agent.role === 'master_agent'
         ? await this.scope.agentIdsInTree(agent.sub)
         : [agent.sub];
-    return this.bigWins.listForAgentIds(agentIds, limit);
+    return this.bigWins.listForAgentIds(agentIds, { page, limit });
   }
 
   async listLeaderboard(
@@ -466,4 +661,8 @@ export class AgentService {
         : null,
     };
   }
+}
+
+function normalizePhone(raw: string): string {
+  return raw.replace(/[^\d+]/g, '').trim();
 }

@@ -1,19 +1,31 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
+import { join } from 'path';
+import { existsSync, mkdirSync } from 'fs';
 import { AppModule } from './app.module';
 import { RgsExceptionFilter } from './common/filters/rgs-exception.filter';
 import { assertProductionEnvSafe } from './config/validate-prod-env';
 
 async function bootstrap() {
   assertProductionEnvSafe();
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  const uploadsRoot = join(process.cwd(), 'uploads');
+  if (!existsSync(uploadsRoot)) mkdirSync(uploadsRoot, { recursive: true });
+  app.useStaticAssets(uploadsRoot, { prefix: '/media/' });
 
   // Render / proxies: real client IP in X-Forwarded-For
   app.getHttpAdapter().getInstance().set('trust proxy', 1);
 
-  app.use(helmet());
+  // Allow /media/* images to load from admin/user origins (different ports)
+  app.use(
+    helmet({
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    }),
+  );
   const configuredOrigins = (process.env.FRONTEND_URL ?? "http://localhost:3003")
     .split(",")
     .map((o) => o.trim())

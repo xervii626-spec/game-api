@@ -19,8 +19,9 @@ import { WithdrawAndDepositDto } from './dto/withdraw-and-deposit.dto';
 import { RollbackDto } from './dto/rollback.dto';
 import { RgsError, rgsFail, rgsOk } from './rgs-response';
 import { RgsCurrencyService } from './rgs-currency';
-import { toDecimal } from '../common/utils/money.util';
+import { formatMoney, toDecimal } from '../common/utils/money.util';
 import { AdminEventsService } from '../admin-events/admin-events.service';
+import { AgentEventsService } from '../agent/agent-events.service';
 import { QuestProgressService } from '../quest/quest-progress.service';
 import { BigWinService } from '../big-win/big-win.service';
 import { LeaderboardService } from '../leaderboard/leaderboard.service';
@@ -35,6 +36,7 @@ export class WalletService {
     private readonly audit: AuditService,
     private readonly rgsFx: RgsCurrencyService,
     private readonly adminEvents: AdminEventsService,
+    private readonly agentEvents: AgentEventsService,
     @Inject(forwardRef(() => QuestProgressService))
     private readonly questProgress: QuestProgressService,
     private readonly bigWins: BigWinService,
@@ -130,7 +132,7 @@ export class WalletService {
         NickName: player.nickname,
         UserName: player.username,
         Token: sessionToken!,
-        TotalBalance: await this.rgsFx.toRgsAmount(snap.totalBalance),
+        TotalBalance: await this.rgsFx.toRgsAmount(snap.playableBalance),
         Gender: player.gender ?? false,
         // Provider: game UI shows this currency (MMK when RGS_DISPLAY_CURRENCY=MMK)
         Currency: this.rgsFx.displayCurrency(),
@@ -197,7 +199,7 @@ export class WalletService {
       const snap = await this.balances.getSnapshot(dto.PlayerId);
       const res = rgsOk({
         PlayerId: dto.PlayerId,
-        TotalBalance: await this.rgsFx.toRgsAmount(snap.totalBalance),
+        TotalBalance: await this.rgsFx.toRgsAmount(snap.playableBalance),
         BonusWin: await this.rgsFx.toRgsAmount(snap.bonusWin),
         BonusMoney: await this.rgsFx.toRgsAmount(snap.bonusMoney),
         FrozenMoney: await this.rgsFx.toRgsAmount(snap.frozenMoney),
@@ -296,9 +298,23 @@ export class WalletService {
           };
         }
 
-        const snap = bonusMode
-          ? await this.balances.debitBonusWallets(dto.PlayerId, amountUsd, tx)
-          : await this.balances.debitReal(dto.PlayerId, amountUsd, tx);
+        let snap;
+        let bonusPortion = '0.0000';
+        if (bonusMode) {
+          snap = await this.balances.debitBonusWallets(
+            dto.PlayerId,
+            amountUsd,
+            tx,
+          );
+        } else {
+          const debit = await this.balances.debitPlayable(
+            dto.PlayerId,
+            amountUsd,
+            tx,
+          );
+          snap = debit.snap;
+          bonusPortion = debit.fromBonus;
+        }
 
         const created = await tx.transaction.create({
           data: {
@@ -307,6 +323,7 @@ export class WalletService {
             typeId: dto.TypeId,
             direction: 'withdraw',
             amount: new Prisma.Decimal(amountUsd),
+            bonusPortion: new Prisma.Decimal(bonusPortion),
             currency: player.currency,
             gameId: dto.GameId,
             bonusDefId: dto.BonusDefId ?? null,
@@ -345,6 +362,7 @@ export class WalletService {
       });
       await this.auditSafe('Withdraw', dto.PlayerId, dto, res);
       this.adminEvents.emitActivity('bet');
+      void this.agentEvents.emitActivityForPlayerAgent(player.agentId, 'bet');
       void this.questProgress.onBet(dto.PlayerId, amountUsd);
       if (!bonusMode) {
         void this.leaderboard.onBet(dto.PlayerId, amountUsd);
@@ -507,6 +525,7 @@ export class WalletService {
       });
       await this.auditSafe('Deposit', dto.PlayerId, dto, res);
       this.adminEvents.emitActivity('win');
+      void this.agentEvents.emitActivityForPlayerAgent(player.agentId, 'win');
       if (!bonusMode) {
         void this.bigWins.maybeRecordWin({
           playerId: dto.PlayerId,
@@ -514,6 +533,7 @@ export class WalletService {
           gameId: dto.GameId ?? null,
         });
         void this.leaderboard.onWin(dto.PlayerId, amountUsd);
+        void this.questProgress.onWin(dto.PlayerId, amountUsd);
       }
       return res;
     } catch (e) {
@@ -672,8 +692,17 @@ export class WalletService {
           };
         }
 
-        await this.balances.debitReal(dto.PlayerId, withdrawUsd, tx);
-        const snap = await this.balances.creditReal(dto.PlayerId, depositUsd, tx);
+        // Normal play: bonusMoney first, then real; wins always to realBalance
+        const debit = await this.balances.debitPlayable(
+          dto.PlayerId,
+          withdrawUsd,
+          tx,
+        );
+        const snap = await this.balances.creditReal(
+          dto.PlayerId,
+          depositUsd,
+          tx,
+        );
         const withdrawTx = await tx.transaction.create({
           data: {
             playerId: dto.PlayerId,
@@ -681,6 +710,7 @@ export class WalletService {
             typeId: dto.TypeId,
             direction: 'withdraw',
             amount: new Prisma.Decimal(withdrawUsd),
+            bonusPortion: new Prisma.Decimal(debit.fromBonus),
             currency: player.currency,
             gameId: dto.GameId,
             bonusDefId: null,
@@ -737,6 +767,10 @@ export class WalletService {
       });
       await this.auditSafe('WithdrawAndDeposit', dto.PlayerId, dto, res);
       this.adminEvents.emitActivity('bet_win');
+      void this.agentEvents.emitActivityForPlayerAgent(
+        player.agentId,
+        'bet_win',
+      );
       if (toDecimal(withdrawUsd).gt(0)) {
         void this.questProgress.onBet(dto.PlayerId, withdrawUsd);
         if (!bonusMode) {
@@ -750,6 +784,7 @@ export class WalletService {
           gameId: dto.GameId ?? null,
         });
         void this.leaderboard.onWin(dto.PlayerId, depositUsd);
+        void this.questProgress.onWin(dto.PlayerId, depositUsd);
       }
       return res;
     } catch (e) {
@@ -832,13 +867,22 @@ export class WalletService {
 
         const bonusMode = original.bonusDefId != null;
         const amount = original.amount.toString();
+        const bonusPortion = original.bonusPortion?.toString?.() ?? '0';
+        const fromBonus = toDecimal(bonusPortion);
+        const fromReal = toDecimal(amount).minus(fromBonus);
 
-        // Reverse withdraw: put money back
+        // Reverse withdraw: put money back into the buckets it came from
         let snap = bonusMode
           ? await this.balances.creditBonusWin(dto.PlayerId, amount, tx)
-          : await this.balances.creditReal(dto.PlayerId, amount, tx);
+          : await this.balances.creditPlayableSplit(
+              dto.PlayerId,
+              formatMoney(fromBonus),
+              formatMoney(fromReal),
+              tx,
+            );
 
         // Also reverse related wins (Deposit / W+D companion with same related id)
+        // Normal-play wins were credited to realBalance; provider-bonus wins to bonusWin
         const relatedWins = await tx.transaction.findMany({
           where: {
             playerId: dto.PlayerId,

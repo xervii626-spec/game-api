@@ -19,8 +19,17 @@ export type BalanceSnapshot = {
   bonusWin: string;
   frozenMoney: string;
   bonusMoney: string;
+  /** Cash only (withdrawable) — kept for payments / admin */
   totalBalance: string;
+  /** In-game playable: realBalance + bonusMoney */
+  playableBalance: string;
   bonusTotalBalance: string;
+};
+
+export type PlayableDebitResult = {
+  snap: BalanceSnapshot;
+  fromBonus: string;
+  fromReal: string;
 };
 
 type LockedWalletRow = {
@@ -43,6 +52,7 @@ export class WalletBalanceService {
     const frozen = formatMoney(wallet.frozenMoney.toString());
     const bonusMoney = formatMoney(wallet.bonusMoney.toString());
     const bonusTotal = formatMoney(add(add(bonusWin, frozen), bonusMoney));
+    const playable = formatMoney(add(real, bonusMoney));
 
     return {
       realBalance: real,
@@ -50,13 +60,16 @@ export class WalletBalanceService {
       frozenMoney: frozen,
       bonusMoney,
       totalBalance: real,
+      playableBalance: playable,
       bonusTotalBalance: bonusTotal,
     };
   }
 
-  /** For RGS: bonus mode uses bonus wallets sum, else real balance. */
+  /** For RGS: provider bonus mode uses bonus wallets; normal play uses real + bonusMoney. */
   resolveTotal(snapshot: BalanceSnapshot, bonusMode: boolean): number {
-    return Number(bonusMode ? snapshot.bonusTotalBalance : snapshot.totalBalance);
+    return Number(
+      bonusMode ? snapshot.bonusTotalBalance : snapshot.playableBalance,
+    );
   }
 
   async getWalletOrThrow(playerId: number, db: DbClient = this.prisma): Promise<Wallet> {
@@ -145,6 +158,109 @@ export class WalletBalanceService {
         where: { playerId },
         data: {
           realBalance: new Prisma.Decimal(formatMoney(sub(current, value))),
+        },
+      });
+      return this.toSnapshot(updated);
+    };
+
+    if (db) return run(db);
+    return this.prisma.$transaction(run);
+  }
+
+  /**
+   * Normal gameplay bet: spend bonusMoney first, then realBalance.
+   * Wins from these bets should be credited to realBalance separately.
+   */
+  async debitPlayable(
+    playerId: number,
+    amount: string | number,
+    db?: Prisma.TransactionClient,
+  ): Promise<PlayableDebitResult> {
+    const value = toDecimal(amount);
+    if (value.lt(0)) {
+      throw new BadRequestException('Debit amount cannot be negative');
+    }
+    if (value.eq(0)) {
+      const snap = await this.getSnapshot(playerId, db ?? this.prisma);
+      return { snap, fromBonus: '0.0000', fromReal: '0.0000' };
+    }
+
+    const run = async (
+      tx: Prisma.TransactionClient,
+    ): Promise<PlayableDebitResult> => {
+      const row = await this.lockWallet(tx, playerId);
+      let bonusMoney = toDecimal(row.bonus_money.toString());
+      let real = toDecimal(row.real_balance.toString());
+      const playable = bonusMoney.plus(real);
+
+      if (!isEnough(playable, value)) {
+        throw new BadRequestException({
+          code: 'NOT_ENOUGH_BALANCE',
+          message: 'Not enough balance',
+        });
+      }
+
+      let remaining = value;
+      let fromBonus = toDecimal(0);
+      if (bonusMoney.gt(0) && remaining.gt(0)) {
+        if (bonusMoney.gte(remaining)) {
+          fromBonus = remaining;
+          bonusMoney = bonusMoney.minus(remaining);
+          remaining = toDecimal(0);
+        } else {
+          fromBonus = bonusMoney;
+          remaining = remaining.minus(bonusMoney);
+          bonusMoney = toDecimal(0);
+        }
+      }
+
+      const fromReal = remaining;
+      real = real.minus(fromReal);
+
+      const updated = await tx.wallet.update({
+        where: { playerId },
+        data: {
+          bonusMoney: new Prisma.Decimal(formatMoney(bonusMoney)),
+          realBalance: new Prisma.Decimal(formatMoney(real)),
+        },
+      });
+
+      return {
+        snap: this.toSnapshot(updated),
+        fromBonus: formatMoney(fromBonus),
+        fromReal: formatMoney(fromReal),
+      };
+    };
+
+    if (db) return run(db);
+    return this.prisma.$transaction(run);
+  }
+
+  /** Reverse a debitPlayable split (rollback bet). */
+  async creditPlayableSplit(
+    playerId: number,
+    fromBonus: string | number,
+    fromReal: string | number,
+    db?: Prisma.TransactionClient,
+  ): Promise<BalanceSnapshot> {
+    const bonus = toDecimal(fromBonus);
+    const real = toDecimal(fromReal);
+    if (bonus.lt(0) || real.lt(0)) {
+      throw new BadRequestException('Credit amount cannot be negative');
+    }
+    if (bonus.eq(0) && real.eq(0)) {
+      return this.getSnapshot(playerId, db ?? this.prisma);
+    }
+
+    const run = async (tx: Prisma.TransactionClient) => {
+      const row = await this.lockWallet(tx, playerId);
+      const nextBonus = formatMoney(add(row.bonus_money.toString(), bonus));
+      const nextReal = formatMoney(add(row.real_balance.toString(), real));
+      const updated = await tx.wallet.update({
+        where: { playerId },
+        data: {
+          bonusMoney: new Prisma.Decimal(nextBonus),
+          realBalance: new Prisma.Decimal(nextReal),
         },
       });
       return this.toSnapshot(updated);

@@ -90,4 +90,26 @@ export class ChatService {
       })),
     };
   }
+
+  /** Close open FAQ thread so the next open starts empty. */
+  async clearFaqThread(playerId: number) {
+    await this.prisma.chatThread.updateMany({
+      where: { playerId, mode: 'faq', status: 'open' },
+      data: { status: 'closed' },
+    });
+    const thread = await this.getOrCreateFaqThread(playerId);
+    return {
+      threadId: thread.id,
+      mode: thread.mode,
+      inputEnabled: false,
+      items: [] as Array<{
+        id: number;
+        role: 'user' | 'bot' | 'agent';
+        kind: string;
+        faqId: number | null;
+        body: string;
+        createdAt: Date;
+      }>,
+    };
+  }
 }

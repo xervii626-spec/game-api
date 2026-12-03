@@ -28,6 +28,17 @@ export class PaymentsController {
     return this.payments.getRate();
   }
 
+  /** Owner agent's active deposit/withdraw methods for this player */
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Get('methods')
+  listMethods(
+    @CurrentUser() user: JwtPayload,
+    @Query('type') type?: string,
+  ) {
+    return this.payments.listMethodsForPlayer(user.sub, type);
+  }
+
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @Post('deposit')

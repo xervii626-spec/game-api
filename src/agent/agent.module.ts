@@ -7,15 +7,19 @@ import { AgentAuthService } from './agent-auth.service';
 import { AgentService } from './agent.service';
 import { AgentScopeService } from './agent-scope.service';
 import { AgentPaymentsService } from './agent-payments.service';
-import { AgentEventsService } from './agent-events.service';
+import { AgentPaymentMethodsService } from './agent-payment-methods.service';
 import { AgentRolesGuard } from './agent-roles.guard';
 import { AgentSseTicketGuard } from './agent-sse-ticket.guard';
+import { AgentEventsModule } from './agent-events.module';
 import { AdminModule } from '../admin/admin.module';
 import { WalletModule } from '../wallet/wallet.module';
 import { AuditModule } from '../audit/audit.module';
 import { SettingsModule } from '../settings/settings.module';
 import { BigWinModule } from '../big-win/big-win.module';
 import { LeaderboardModule } from '../leaderboard/leaderboard.module';
+import { PaymentsModule } from '../payments/payments.module';
+import { NotificationsModule } from '../notifications/notifications.module';
+import { StorageService } from '../storage/storage.service';
 
 @Module({
   imports: [
@@ -25,6 +29,9 @@ import { LeaderboardModule } from '../leaderboard/leaderboard.module';
     SettingsModule,
     BigWinModule,
     LeaderboardModule,
+    PaymentsModule,
+    NotificationsModule,
+    AgentEventsModule,
   ],
   controllers: [
     AgentAuthController,
@@ -37,10 +44,11 @@ import { LeaderboardModule } from '../leaderboard/leaderboard.module';
     AgentService,
     AgentScopeService,
     AgentPaymentsService,
-    AgentEventsService,
+    AgentPaymentMethodsService,
     AgentRolesGuard,
     AgentSseTicketGuard,
+    StorageService,
   ],
-  exports: [AgentService, AgentScopeService, AgentEventsService],
+  exports: [AgentService, AgentScopeService, AgentEventsModule],
 })
 export class AgentModule {}

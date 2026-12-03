@@ -8,12 +8,14 @@ import { JwtStrategy } from './jwt.strategy';
 import { PlayersModule } from '../players/players.module';
 import { WalletModule } from '../wallet/wallet.module';
 import { BonusModule } from '../bonus/bonus.module';
+import { QuestModule } from '../quest/quest.module';
 
 @Module({
   imports: [
     PlayersModule,
     WalletModule,
     BonusModule,
+    QuestModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.registerAsync({
       imports: [ConfigModule],

@@ -1,16 +1,27 @@
 import {
+  BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Query,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
+import { StorageService } from '../storage/storage.service';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { AgentService } from './agent.service';
 import { AgentPaymentsService } from './agent-payments.service';
+import { AgentPaymentMethodsService } from './agent-payment-methods.service';
+import { AgentScopeService } from './agent-scope.service';
+import { PaymentsService } from '../payments/payments.service';
 import { AdminJwtAuthGuard } from '../admin/admin-jwt-auth.guard';
 import { AgentRolesGuard } from './agent-roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -19,8 +30,9 @@ import { AdminJwtPayload } from '../admin/admin-jwt.strategy';
 import { CreateSubAgentDto } from './dto/create-sub-agent.dto';
 import { CreateAgentPlayerDto } from './dto/create-agent-player.dto';
 import { AgentAdjustBalanceDto } from './dto/agent-adjust-balance.dto';
-import { CreateAgentPaymentDto } from './dto/create-agent-payment.dto';
 import { ReviewAgentPaymentDto } from './dto/review-agent-payment.dto';
+import { CreateAgentPaymentMethodDto } from './dto/create-agent-payment-method.dto';
+import { UpdateAgentPaymentMethodDto } from './dto/update-agent-payment-method.dto';
 
 @ApiTags('agent')
 @ApiBearerAuth()
@@ -30,7 +42,42 @@ export class AgentController {
   constructor(
     private readonly agents: AgentService,
     private readonly payments: AgentPaymentsService,
+    private readonly paymentMethods: AgentPaymentMethodsService,
+    private readonly playerPayments: PaymentsService,
+    private readonly scope: AgentScopeService,
+    private readonly storage: StorageService,
   ) {}
+
+  /** Image upload for payment-method logos (multipart, field "file"). */
+  @Post('uploads/image')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: 4 * 1024 * 1024 },
+    }),
+  )
+  uploadImage(
+    @UploadedFile()
+    file?: { buffer: Buffer; mimetype: string; originalname: string },
+  ) {
+    if (!file?.buffer?.length) {
+      throw new BadRequestException('File is required');
+    }
+    return this.storage.uploadImage(
+      file.buffer,
+      file.mimetype,
+      file.originalname,
+      'methods',
+    );
+  }
+
+  /** Master = self + sub-agents; sub = self only. */
+  private async scopedAgentIds(agent: AdminJwtPayload): Promise<number[]> {
+    if (agent.role === 'master_agent') {
+      return this.scope.agentIdsInTree(agent.sub);
+    }
+    return [agent.sub];
+  }
 
   @Get('dashboard/summary')
   summary(@CurrentAdmin() agent: AdminJwtPayload) {
@@ -53,9 +100,14 @@ export class AgentController {
   @Get('big-wins')
   bigWins(
     @CurrentAdmin() agent: AdminJwtPayload,
+    @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    return this.agents.listBigWins(agent, limit ? Number(limit) : 30);
+    return this.agents.listBigWins(
+      agent,
+      page ? Number(page) : 1,
+      limit ? Number(limit) : 30,
+    );
   }
 
   @Get('leaderboard')
@@ -93,11 +145,14 @@ export class AgentController {
     @CurrentAdmin() agent: AdminJwtPayload,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @Query('search') search?: string,
+    @Query('blocked') blocked?: string,
   ) {
     return this.agents.listPlayers(
       agent,
       page ? Number(page) : 1,
       limit ? Number(limit) : 50,
+      { search, blocked },
     );
   }
 
@@ -109,6 +164,8 @@ export class AgentController {
     return this.agents.createPlayer(agent, dto);
   }
 
+  /** Master only — full deposit/withdraw control. Subs must use payment requests. */
+  @Roles('master_agent')
   @Post('players/:id/adjust-balance')
   adjust(
     @CurrentAdmin() agent: AdminJwtPayload,
@@ -124,62 +181,92 @@ export class AgentController {
     );
   }
 
-  // ─── Sub → Master payments ─────────────────────────────────
+  // ─── Agent deposit/withdraw methods (shown to their players) ─
+
+  @Get('payment-methods')
+  listPaymentMethods(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Query('type') type?: string,
+  ) {
+    return this.paymentMethods.listMine(agent, type);
+  }
+
+  @Post('payment-methods')
+  createPaymentMethod(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Body() dto: CreateAgentPaymentMethodDto,
+  ) {
+    return this.paymentMethods.create(agent, dto);
+  }
+
+  @Patch('payment-methods/:id')
+  updatePaymentMethod(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateAgentPaymentMethodDto,
+  ) {
+    return this.paymentMethods.update(agent, id, dto);
+  }
+
+  @Delete('payment-methods/:id')
+  removePaymentMethod(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.paymentMethods.remove(agent, id);
+  }
+
+  // ─── Player deposit/withdraw: master + sub approve own / downline ─
+
+  @Get('player-payments')
+  async listPlayerPayments(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Query('status') status?: string,
+    @Query('type') type?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const agentIds = await this.scopedAgentIds(agent);
+    return this.playerPayments.listForAgent(agentIds, {
+      status,
+      type,
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 50,
+    });
+  }
+
+  @Post('player-payments/:id/approve')
+  async approvePlayerPayment(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReviewAgentPaymentDto,
+  ) {
+    const agentIds = await this.scopedAgentIds(agent);
+    return this.playerPayments.approveForAgent(
+      id,
+      agent.sub,
+      agentIds,
+      dto.note,
+    );
+  }
+
+  @Post('player-payments/:id/reject')
+  async rejectPlayerPayment(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReviewAgentPaymentDto,
+  ) {
+    const agentIds = await this.scopedAgentIds(agent);
+    return this.playerPayments.rejectForAgent(
+      id,
+      agent.sub,
+      agentIds,
+      dto.note,
+    );
+  }
 
   @Get('payments/rate')
   paymentRate() {
     return this.payments.getRate();
-  }
-
-  @Get('payments')
-  listPayments(
-    @CurrentAdmin() agent: AdminJwtPayload,
-    @Query('status') status?: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-  ) {
-    return this.payments.list(agent, {
-      status,
-      page: page ? Number(page) : 1,
-      limit: limit ? Number(limit) : 20,
-    });
-  }
-
-  @Roles('sub_agent')
-  @Post('payments')
-  createPayment(
-    @CurrentAdmin() agent: AdminJwtPayload,
-    @Body() dto: CreateAgentPaymentDto,
-  ) {
-    return this.payments.create(agent, dto);
-  }
-
-  @Roles('master_agent')
-  @Post('payments/:id/approve')
-  approvePayment(
-    @CurrentAdmin() agent: AdminJwtPayload,
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: ReviewAgentPaymentDto,
-  ) {
-    return this.payments.approve(agent, id, dto.note);
-  }
-
-  @Roles('master_agent')
-  @Post('payments/:id/reject')
-  rejectPayment(
-    @CurrentAdmin() agent: AdminJwtPayload,
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: ReviewAgentPaymentDto,
-  ) {
-    return this.payments.reject(agent, id, dto.note);
-  }
-
-  @Roles('sub_agent')
-  @Post('payments/:id/cancel')
-  cancelPayment(
-    @CurrentAdmin() agent: AdminJwtPayload,
-    @Param('id', ParseIntPipe) id: number,
-  ) {
-    return this.payments.cancel(agent, id);
   }
 }

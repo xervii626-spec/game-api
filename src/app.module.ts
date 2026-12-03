@@ -15,14 +15,20 @@ import { BigWinModule } from './big-win/big-win.module';
 import { LeaderboardModule } from './leaderboard/leaderboard.module';
 import { AnnouncementModule } from './announcement/announcement.module';
 import { FaqModule } from './faq/faq.module';
+import { AdsModule } from './ads/ads.module';
+import { StorageModule } from './storage/storage.module';
 import { AuditModule } from './audit/audit.module';
 import { SessionsModule } from './sessions/sessions.module';
 import { PlayerWalletModule } from './player-wallet/player-wallet.module';
 import { AdminModule } from './admin/admin.module';
 import { AdminEventsModule } from './admin-events/admin-events.module';
+import { AgentEventsModule } from './agent/agent-events.module';
+import { PlayerEventsModule } from './player-events/player-events.module';
 import { AgentModule } from './agent/agent.module';
 import { SettingsModule } from './settings/settings.module';
 import { PaymentsModule } from './payments/payments.module';
+import { PushModule } from './push/push.module';
+import { NotificationsModule } from './notifications/notifications.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -46,6 +52,8 @@ import { HealthController } from './health.controller';
     ]),
     PrismaModule,
     AdminEventsModule,
+    AgentEventsModule,
+    PlayerEventsModule,
     AuthModule,
     PlayersModule,
     SessionsModule,
@@ -59,9 +67,13 @@ import { HealthController } from './health.controller';
     LeaderboardModule,
     AnnouncementModule,
     FaqModule,
+    AdsModule,
+    StorageModule,
     AuditModule,
     SettingsModule,
     PaymentsModule,
+    PushModule,
+    NotificationsModule,
     AdminModule,
     AgentModule,
   ],

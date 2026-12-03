@@ -31,4 +31,9 @@ export class ChatController {
   ask(@CurrentUser() user: JwtPayload, @Body() dto: AskFaqDto) {
     return this.chat.askFaq(user.sub, dto.faqId);
   }
+
+  @Post('clear')
+  clear(@CurrentUser() user: JwtPayload) {
+    return this.chat.clearFaqThread(user.sub);
+  }
 }
