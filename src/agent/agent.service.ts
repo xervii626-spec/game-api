@@ -13,7 +13,9 @@ import { AuditService } from '../audit/audit.service';
 import { SettingsService } from '../settings/settings.service';
 import { AgentScopeService } from './agent-scope.service';
 import { CreateSubAgentDto } from './dto/create-sub-agent.dto';
+import { UpdateSubAgentDto } from './dto/update-sub-agent.dto';
 import { CreateAgentPlayerDto } from './dto/create-agent-player.dto';
+import { AgentUpdatePlayerDto } from './dto/agent-update-player.dto';
 import { CreateMasterAgentDto } from './dto/create-master-agent.dto';
 import { UpdateMasterAgentDto } from './dto/update-master-agent.dto';
 import { AdminJwtPayload } from '../admin/admin-jwt.strategy';
@@ -240,6 +242,64 @@ export class AgentService {
     };
   }
 
+  async updateSubAgent(
+    master: AdminJwtPayload,
+    id: number,
+    dto: UpdateSubAgentDto,
+  ) {
+    if (master.role !== 'master_agent') {
+      throw new ForbiddenException('Only master agents can edit sub-agents');
+    }
+    const row = await this.prisma.adminUser.findFirst({
+      where: { id, role: 'sub_agent', parentId: master.sub },
+    });
+    if (!row) throw new NotFoundException('Sub-agent not found');
+
+    const updated = await this.prisma.adminUser.update({
+      where: { id },
+      data: {
+        ...(dto.displayName !== undefined
+          ? { displayName: dto.displayName.trim() }
+          : {}),
+        ...(dto.password
+          ? { passwordHash: await bcrypt.hash(dto.password, 10) }
+          : {}),
+        ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+      },
+      select: {
+        id: true,
+        username: true,
+        displayName: true,
+        role: true,
+        isActive: true,
+        createdAt: true,
+        _count: { select: { players: true } },
+      },
+    });
+
+    await this.audit.log({
+      action: 'AgentUpdateSub',
+      adminId: master.sub,
+      request: {
+        id,
+        displayName: dto.displayName,
+        isActive: dto.isActive,
+        passwordChanged: Boolean(dto.password),
+      },
+      response: { id },
+    });
+
+    return {
+      id: updated.id,
+      username: updated.username,
+      displayName: updated.displayName,
+      role: updated.role,
+      isActive: updated.isActive,
+      createdAt: updated.createdAt,
+      playerCount: updated._count.players,
+    };
+  }
+
   async listSubAgents(master: AdminJwtPayload) {
     if (master.role !== 'master_agent') {
       throw new ForbiddenException('Only master agents can list sub-agents');
@@ -341,6 +401,63 @@ export class AgentService {
     });
 
     return this.serializePlayer(player);
+  }
+
+  async updatePlayer(
+    agent: AdminJwtPayload,
+    playerId: number,
+    dto: AgentUpdatePlayerDto,
+  ) {
+    const owned = await this.scope.assertPlayerOwned(
+      agent.sub,
+      agent.role,
+      playerId,
+    );
+    if (!owned) throw new ForbiddenException('Player not in your downline');
+
+    const player = await this.prisma.player.findUnique({
+      where: { id: playerId },
+    });
+    if (!player) throw new NotFoundException('Player not found');
+
+    if (dto.nickname && dto.nickname.trim() !== player.nickname) {
+      const taken = await this.prisma.player.findFirst({
+        where: { nickname: dto.nickname.trim(), NOT: { id: playerId } },
+      });
+      if (taken) throw new ConflictException('Nickname already exists');
+    }
+
+    const data: Prisma.PlayerUpdateInput = {};
+    if (dto.nickname != null) data.nickname = dto.nickname.trim();
+    if (dto.country !== undefined) {
+      data.country =
+        dto.country === null || dto.country === ''
+          ? null
+          : dto.country.toUpperCase();
+    }
+    if (dto.password) {
+      data.passwordHash = await bcrypt.hash(dto.password, 10);
+    }
+
+    const updated = await this.prisma.player.update({
+      where: { id: playerId },
+      data,
+      include: { wallet: true },
+    });
+
+    await this.audit.log({
+      action: 'AgentUpdatePlayer',
+      playerId,
+      adminId: agent.sub,
+      request: {
+        nickname: dto.nickname,
+        country: dto.country,
+        passwordChanged: Boolean(dto.password),
+      },
+      response: { id: playerId },
+    });
+
+    return this.serializePlayer(updated);
   }
 
   async listPlayers(

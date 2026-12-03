@@ -28,7 +28,9 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentAdmin } from '../common/decorators/current-admin.decorator';
 import { AdminJwtPayload } from '../admin/admin-jwt.strategy';
 import { CreateSubAgentDto } from './dto/create-sub-agent.dto';
+import { UpdateSubAgentDto } from './dto/update-sub-agent.dto';
 import { CreateAgentPlayerDto } from './dto/create-agent-player.dto';
+import { AgentUpdatePlayerDto } from './dto/agent-update-player.dto';
 import { AgentAdjustBalanceDto } from './dto/agent-adjust-balance.dto';
 import { ReviewAgentPaymentDto } from './dto/review-agent-payment.dto';
 import { CreateAgentPaymentMethodDto } from './dto/create-agent-payment-method.dto';
@@ -140,6 +142,16 @@ export class AgentController {
     return this.agents.createSubAgent(agent, dto);
   }
 
+  @Roles('master_agent')
+  @Patch('sub-agents/:id')
+  updateSub(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateSubAgentDto,
+  ) {
+    return this.agents.updateSubAgent(agent, id, dto);
+  }
+
   @Get('players')
   listPlayers(
     @CurrentAdmin() agent: AdminJwtPayload,
@@ -162,6 +174,15 @@ export class AgentController {
     @Body() dto: CreateAgentPlayerDto,
   ) {
     return this.agents.createPlayer(agent, dto);
+  }
+
+  @Patch('players/:id')
+  updatePlayer(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: AgentUpdatePlayerDto,
+  ) {
+    return this.agents.updatePlayer(agent, id, dto);
   }
 
   /** Master only — full deposit/withdraw control. Subs must use payment requests. */
