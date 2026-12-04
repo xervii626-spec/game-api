@@ -1,4 +1,4 @@
-import { IsString, MaxLength, MinLength } from 'class-validator';
+import { IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class CreateSubAgentDto {
   @IsString()
@@ -15,4 +15,11 @@ export class CreateSubAgentDto {
   @MinLength(6)
   @MaxLength(50)
   password!: string;
+
+  /** Starting float credit in MMK (can be 0). */
+  @IsString()
+  @Matches(/^\d+(\.\d{1,2})?$/, {
+    message: 'initialBalanceMmk must be a number with up to 2 decimals',
+  })
+  initialBalanceMmk!: string;
 }

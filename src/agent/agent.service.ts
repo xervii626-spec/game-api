@@ -27,6 +27,7 @@ import {
 import { LeaderboardPeriod } from '../leaderboard/leaderboard-period';
 import { formatMoney, toDecimal } from '../common/utils/money.util';
 import { parsePagination } from '../common/utils/pagination.util';
+import { SubAgentBalanceService } from './sub-agent-balance.service';
 
 @Injectable()
 export class AgentService {
@@ -34,6 +35,7 @@ export class AgentService {
     private readonly prisma: PrismaService,
     private readonly scope: AgentScopeService,
     private readonly balances: WalletBalanceService,
+    private readonly subBalances: SubAgentBalanceService,
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
     private readonly bigWins: BigWinService,
@@ -215,6 +217,11 @@ export class AgentService {
     });
     if (exists) throw new ConflictException('Username already exists');
 
+    const initial = toDecimal(dto.initialBalanceMmk);
+    if (initial.lt(0)) {
+      throw new BadRequestException('initialBalanceMmk cannot be negative');
+    }
+
     const row = await this.prisma.adminUser.create({
       data: {
         username,
@@ -222,13 +229,18 @@ export class AgentService {
         role: 'sub_agent',
         parentId: master.sub,
         passwordHash: await bcrypt.hash(dto.password, 10),
+        balanceMmk: initial,
       },
     });
 
     await this.audit.log({
       action: 'AgentCreateSub',
       adminId: master.sub,
-      request: { username, displayName: dto.displayName },
+      request: {
+        username,
+        displayName: dto.displayName,
+        initialBalanceMmk: this.subBalances.formatMmk(initial),
+      },
       response: { id: row.id },
     });
 
@@ -239,6 +251,7 @@ export class AgentService {
       role: row.role,
       parentId: row.parentId,
       isActive: row.isActive,
+      balanceMmk: this.subBalances.formatMmk(row.balanceMmk),
     };
   }
 
@@ -273,6 +286,7 @@ export class AgentService {
         role: true,
         isActive: true,
         createdAt: true,
+        balanceMmk: true,
         _count: { select: { players: true } },
       },
     });
@@ -296,7 +310,45 @@ export class AgentService {
       role: updated.role,
       isActive: updated.isActive,
       createdAt: updated.createdAt,
+      balanceMmk: this.subBalances.formatMmk(updated.balanceMmk),
       playerCount: updated._count.players,
+    };
+  }
+
+  async adjustSubAgentBalance(
+    master: AdminJwtPayload,
+    id: number,
+    direction: 'credit' | 'debit',
+    amountMmk: string,
+    note?: string,
+  ) {
+    if (master.role !== 'master_agent') {
+      throw new ForbiddenException('Only master agents can adjust sub-agent balance');
+    }
+    const row = await this.prisma.adminUser.findFirst({
+      where: { id, role: 'sub_agent', parentId: master.sub },
+      select: { id: true, username: true },
+    });
+    if (!row) throw new NotFoundException('Sub-agent not found');
+
+    const balanceMmk =
+      direction === 'credit'
+        ? await this.subBalances.credit(id, amountMmk)
+        : await this.subBalances.debit(id, amountMmk);
+
+    await this.audit.log({
+      action: 'AgentAdjustSubBalance',
+      adminId: master.sub,
+      request: { id, direction, amountMmk, note },
+      response: { balanceMmk },
+    });
+
+    return {
+      id: row.id,
+      username: row.username,
+      direction,
+      amountMmk: this.subBalances.formatMmk(amountMmk),
+      balanceMmk,
     };
   }
 
@@ -314,6 +366,7 @@ export class AgentService {
         role: true,
         isActive: true,
         createdAt: true,
+        balanceMmk: true,
         _count: { select: { players: true } },
       },
     });
@@ -325,8 +378,257 @@ export class AgentService {
         role: r.role,
         isActive: r.isActive,
         createdAt: r.createdAt,
+        balanceMmk: this.subBalances.formatMmk(r.balanceMmk),
         playerCount: r._count.players,
       })),
+    };
+  }
+
+  // ─── Sub → Master balance requests ─────────────────────────
+
+  async createBalanceRequest(
+    agent: AdminJwtPayload,
+    amountMmk: string,
+    note?: string,
+  ) {
+    if (agent.role !== 'sub_agent') {
+      throw new ForbiddenException('Only sub-agents can request balance');
+    }
+    const amount = toDecimal(amountMmk);
+    if (amount.lte(0)) {
+      throw new BadRequestException('amountMmk must be greater than 0');
+    }
+
+    const sub = await this.prisma.adminUser.findUnique({
+      where: { id: agent.sub },
+      select: {
+        id: true,
+        parentId: true,
+        isActive: true,
+        role: true,
+        balanceMmk: true,
+      },
+    });
+    if (!sub?.isActive || sub.role !== 'sub_agent' || !sub.parentId) {
+      throw new BadRequestException('Sub-agent has no master');
+    }
+
+    const created = await this.prisma.subAgentBalanceRequest.create({
+      data: {
+        subAgentId: agent.sub,
+        masterId: sub.parentId,
+        amountMmk: amount,
+        status: 'pending',
+        note: note?.trim() || null,
+      },
+      include: {
+        subAgent: {
+          select: { id: true, username: true, displayName: true, balanceMmk: true },
+        },
+      },
+    });
+
+    await this.audit.log({
+      action: 'AgentBalanceRequestCreate',
+      adminId: agent.sub,
+      request: { amountMmk: this.subBalances.formatMmk(amount), note },
+      response: { id: created.id, masterId: sub.parentId },
+    });
+
+    return this.serializeBalanceRequest(created, created.subAgent);
+  }
+
+  async listBalanceRequests(
+    agent: AdminJwtPayload,
+    params: { status?: string; page?: number; limit?: number } = {},
+  ) {
+    const { page, limit, skip } = parsePagination(params);
+    const where: Prisma.SubAgentBalanceRequestWhereInput = {};
+    if (agent.role === 'master_agent') {
+      where.masterId = agent.sub;
+    } else if (agent.role === 'sub_agent') {
+      where.subAgentId = agent.sub;
+    } else {
+      throw new ForbiddenException('Agents only');
+    }
+    if (
+      params.status === 'pending' ||
+      params.status === 'approved' ||
+      params.status === 'rejected'
+    ) {
+      where.status = params.status;
+    }
+
+    const [rows, total] = await Promise.all([
+      this.prisma.subAgentBalanceRequest.findMany({
+        where,
+        orderBy: { id: 'desc' },
+        skip,
+        take: limit,
+        include: {
+          subAgent: {
+            select: { id: true, username: true, displayName: true, balanceMmk: true },
+          },
+        },
+      }),
+      this.prisma.subAgentBalanceRequest.count({ where }),
+    ]);
+
+    return {
+      page,
+      limit,
+      total,
+      items: rows.map((r) => this.serializeBalanceRequest(r, r.subAgent)),
+    };
+  }
+
+  async approveBalanceRequest(
+    master: AdminJwtPayload,
+    id: number,
+    note?: string,
+  ) {
+    if (master.role !== 'master_agent') {
+      throw new ForbiddenException('Only master agents can approve');
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<{ id: number; status: string }[]>`
+        SELECT id, status FROM sub_agent_balance_requests WHERE id = ${id} FOR UPDATE
+      `;
+      const lock = locked[0];
+      if (!lock) throw new NotFoundException('Balance request not found');
+      if (lock.status !== 'pending') {
+        throw new BadRequestException('Request is not pending');
+      }
+
+      const row = await tx.subAgentBalanceRequest.findUnique({ where: { id } });
+      if (!row) throw new NotFoundException('Balance request not found');
+      if (row.masterId !== master.sub) {
+        throw new ForbiddenException('Not your sub-agent request');
+      }
+
+      const balanceMmk = await this.subBalances.credit(
+        row.subAgentId,
+        row.amountMmk,
+        tx,
+      );
+
+      const updated = await tx.subAgentBalanceRequest.update({
+        where: { id },
+        data: {
+          status: 'approved',
+          reviewedById: master.sub,
+          reviewerNote: note?.trim() || null,
+          reviewedAt: new Date(),
+        },
+        include: {
+          subAgent: {
+            select: { id: true, username: true, displayName: true, balanceMmk: true },
+          },
+        },
+      });
+
+      await this.audit.log({
+        action: 'AgentBalanceRequestApprove',
+        adminId: master.sub,
+        request: { id, note },
+        response: { balanceMmk, amountMmk: this.subBalances.formatMmk(row.amountMmk) },
+      });
+
+      return { updated, balanceMmk };
+    });
+
+    return {
+      ...this.serializeBalanceRequest(result.updated, result.updated.subAgent),
+      balanceMmk: result.balanceMmk,
+    };
+  }
+
+  async rejectBalanceRequest(
+    master: AdminJwtPayload,
+    id: number,
+    note?: string,
+  ) {
+    if (master.role !== 'master_agent') {
+      throw new ForbiddenException('Only master agents can reject');
+    }
+
+    const row = await this.prisma.subAgentBalanceRequest.findUnique({
+      where: { id },
+    });
+    if (!row) throw new NotFoundException('Balance request not found');
+    if (row.masterId !== master.sub) {
+      throw new ForbiddenException('Not your sub-agent request');
+    }
+    if (row.status !== 'pending') {
+      throw new BadRequestException('Request is not pending');
+    }
+
+    const updated = await this.prisma.subAgentBalanceRequest.update({
+      where: { id },
+      data: {
+        status: 'rejected',
+        reviewedById: master.sub,
+        reviewerNote: note?.trim() || null,
+        reviewedAt: new Date(),
+      },
+      include: {
+        subAgent: {
+          select: { id: true, username: true, displayName: true, balanceMmk: true },
+        },
+      },
+    });
+
+    await this.audit.log({
+      action: 'AgentBalanceRequestReject',
+      adminId: master.sub,
+      request: { id, note },
+      response: { id },
+    });
+
+    return this.serializeBalanceRequest(updated, updated.subAgent);
+  }
+
+  private serializeBalanceRequest(
+    row: {
+      id: number;
+      subAgentId: number;
+      masterId: number;
+      amountMmk: Prisma.Decimal;
+      status: string;
+      note: string | null;
+      reviewerNote: string | null;
+      reviewedAt: Date | null;
+      createdAt: Date;
+    },
+    sub?: {
+      id: number;
+      username?: string;
+      displayName?: string;
+      balanceMmk?: Prisma.Decimal;
+    } | null,
+  ) {
+    return {
+      id: row.id,
+      subAgentId: row.subAgentId,
+      masterId: row.masterId,
+      amountMmk: this.subBalances.formatMmk(row.amountMmk),
+      status: row.status,
+      note: row.note,
+      reviewerNote: row.reviewerNote,
+      reviewedAt: row.reviewedAt,
+      createdAt: row.createdAt,
+      subAgent: sub
+        ? {
+            id: sub.id,
+            username: sub.username ?? null,
+            displayName: sub.displayName ?? null,
+            balanceMmk:
+              sub.balanceMmk != null
+                ? this.subBalances.formatMmk(sub.balanceMmk)
+                : null,
+          }
+        : null,
     };
   }
 

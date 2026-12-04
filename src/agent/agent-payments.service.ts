@@ -15,6 +15,7 @@ import { AdminJwtPayload } from '../admin/admin-jwt.strategy';
 import { toDecimal } from '../common/utils/money.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PlayerEventsService } from '../player-events/player-events.service';
+import { SubAgentBalanceService } from './sub-agent-balance.service';
 
 @Injectable()
 export class AgentPaymentsService {
@@ -22,6 +23,7 @@ export class AgentPaymentsService {
     private readonly prisma: PrismaService,
     private readonly settings: SettingsService,
     private readonly balances: WalletBalanceService,
+    private readonly subBalances: SubAgentBalanceService,
     private readonly audit: AuditService,
     private readonly events: AgentEventsService,
     private readonly notifications: NotificationsService,
@@ -282,6 +284,13 @@ export class AgentPaymentsService {
 
       let snap;
       if (row.type === 'deposit') {
+        // Sub requester float is always affected (this path is sub→master).
+        await this.subBalances.applyPlayerPayment(
+          row.requesterId,
+          'deposit',
+          row.amountMmk,
+          tx,
+        );
         snap = await this.balances.creditReal(
           row.playerId,
           row.amountUsd.toString(),
@@ -291,6 +300,12 @@ export class AgentPaymentsService {
         snap = await this.balances.debitReal(
           row.playerId,
           row.amountUsd.toString(),
+          tx,
+        );
+        await this.subBalances.applyPlayerPayment(
+          row.requesterId,
+          'withdraw',
+          row.amountMmk,
           tx,
         );
       } else {

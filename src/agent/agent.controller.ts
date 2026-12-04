@@ -32,6 +32,9 @@ import { UpdateSubAgentDto } from './dto/update-sub-agent.dto';
 import { CreateAgentPlayerDto } from './dto/create-agent-player.dto';
 import { AgentUpdatePlayerDto } from './dto/agent-update-player.dto';
 import { AgentAdjustBalanceDto } from './dto/agent-adjust-balance.dto';
+import { AdjustSubAgentBalanceDto } from './dto/adjust-sub-agent-balance.dto';
+import { CreateBalanceRequestDto } from './dto/create-balance-request.dto';
+import { ReviewBalanceRequestDto } from './dto/review-balance-request.dto';
 import { ReviewAgentPaymentDto } from './dto/review-agent-payment.dto';
 import { CreateAgentPaymentMethodDto } from './dto/create-agent-payment-method.dto';
 import { UpdateAgentPaymentMethodDto } from './dto/update-agent-payment-method.dto';
@@ -150,6 +153,67 @@ export class AgentController {
     @Body() dto: UpdateSubAgentDto,
   ) {
     return this.agents.updateSubAgent(agent, id, dto);
+  }
+
+  @Roles('master_agent')
+  @Post('sub-agents/:id/adjust-balance')
+  adjustSubBalance(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: AdjustSubAgentBalanceDto,
+  ) {
+    return this.agents.adjustSubAgentBalance(
+      agent,
+      id,
+      dto.direction,
+      dto.amountMmk,
+      dto.note,
+    );
+  }
+
+  // ─── Sub-agent float balance requests (MMK) ─────────────────
+
+  @Get('balance-requests')
+  listBalanceRequests(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Query('status') status?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.agents.listBalanceRequests(agent, {
+      status,
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 20,
+    });
+  }
+
+  @Roles('sub_agent')
+  @Post('balance-requests')
+  createBalanceRequest(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Body() dto: CreateBalanceRequestDto,
+  ) {
+    return this.agents.createBalanceRequest(agent, dto.amountMmk, dto.note);
+  }
+
+  @Roles('master_agent')
+  @Post('balance-requests/:id/approve')
+  approveBalanceRequest(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReviewBalanceRequestDto,
+  ) {
+    return this.agents.approveBalanceRequest(agent, id, dto.note);
+  }
+
+  @Roles('master_agent')
+  @Post('balance-requests/:id/reject')
+  rejectBalanceRequest(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReviewBalanceRequestDto,
+  ) {
+    return this.agents.rejectBalanceRequest(agent, id, dto.note);
   }
 
   @Get('players')

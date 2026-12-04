@@ -16,6 +16,7 @@ import { AgentEventsService } from '../agent/agent-events.service';
 import { PlayerEventsService } from '../player-events/player-events.service';
 import { QuestProgressService } from '../quest/quest-progress.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { SubAgentBalanceService } from '../agent/sub-agent-balance.service';
 
 @Injectable()
 export class PaymentsService {
@@ -23,6 +24,7 @@ export class PaymentsService {
     private readonly prisma: PrismaService,
     private readonly settings: SettingsService,
     private readonly balances: WalletBalanceService,
+    private readonly subBalances: SubAgentBalanceService,
     private readonly audit: AuditService,
     private readonly adminEvents: AdminEventsService,
     private readonly agentEvents: AgentEventsService,
@@ -339,6 +341,14 @@ export class PaymentsService {
 
       let snap;
       if (row.type === 'deposit') {
+        // Sub-agent float: debit first (blocks approve when insufficient).
+        // Master-owned players skip (no balance rule).
+        await this.subBalances.applyPlayerPayment(
+          row.agentId,
+          'deposit',
+          row.amountMmk,
+          tx,
+        );
         snap = await this.balances.creditReal(
           row.playerId,
           row.amountUsd.toString(),
@@ -348,6 +358,12 @@ export class PaymentsService {
         snap = await this.balances.debitReal(
           row.playerId,
           row.amountUsd.toString(),
+          tx,
+        );
+        await this.subBalances.applyPlayerPayment(
+          row.agentId,
+          'withdraw',
+          row.amountMmk,
           tx,
         );
       } else {

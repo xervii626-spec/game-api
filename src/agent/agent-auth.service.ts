@@ -108,6 +108,7 @@ export class AgentAuthService {
     role: string;
     parentId: number | null;
     isActive: boolean;
+    balanceMmk?: { toString(): string } | string | number | null;
   }) {
     return {
       id: agent.id,
@@ -116,6 +117,10 @@ export class AgentAuthService {
       role: agent.role,
       parentId: agent.parentId,
       isActive: agent.isActive,
+      balanceMmk:
+        agent.role === 'sub_agent' && agent.balanceMmk != null
+          ? Number(agent.balanceMmk).toFixed(2)
+          : null,
     };
   }
 }

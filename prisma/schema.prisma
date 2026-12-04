@@ -156,6 +156,8 @@ model AdminUser {
   isActive     Boolean  @default(true) @map("is_active")
   /// Master agent id when role = sub_agent
   parentId     Int?     @map("parent_id")
+  /// Sub-agent float credit in MMK (masters unused / always 0)
+  balanceMmk   Decimal  @default(0) @map("balance_mmk") @db.Decimal(18, 2)
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
@@ -170,10 +172,38 @@ model AdminUser {
   agentPaymentsRequested AgentPaymentRequest[] @relation("AgentPaymentRequester")
   agentPaymentsAsMaster  AgentPaymentRequest[] @relation("AgentPaymentMaster")
   agentPaymentsReviewed  AgentPaymentRequest[] @relation("AgentPaymentReviewer")
+  balanceRequestsAsSub    SubAgentBalanceRequest[] @relation("BalanceRequestSub")
+  balanceRequestsAsMaster SubAgentBalanceRequest[] @relation("BalanceRequestMaster")
+  balanceRequestsReviewed SubAgentBalanceRequest[] @relation("BalanceRequestReviewer")
 
   @@index([role, isActive])
   @@index([parentId])
   @@map("admin_users")
+}
+
+/// Sub-agent → Master: request more float credit (MMK)
+model SubAgentBalanceRequest {
+  id           Int       @id @default(autoincrement())
+  subAgentId   Int       @map("sub_agent_id")
+  masterId     Int       @map("master_id")
+  amountMmk    Decimal   @map("amount_mmk") @db.Decimal(18, 2)
+  /// pending | approved | rejected
+  status       String    @default("pending") @db.VarChar(20)
+  note         String?   @db.VarChar(255)
+  reviewerNote String?   @map("reviewer_note") @db.VarChar(255)
+  reviewedById Int?      @map("reviewed_by_id")
+  reviewedAt   DateTime? @map("reviewed_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  subAgent  AdminUser  @relation("BalanceRequestSub", fields: [subAgentId], references: [id])
+  master    AdminUser  @relation("BalanceRequestMaster", fields: [masterId], references: [id])
+  reviewer  AdminUser? @relation("BalanceRequestReviewer", fields: [reviewedById], references: [id])
+
+  @@index([masterId, status, createdAt(sort: Desc)])
+  @@index([subAgentId, status, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+  @@map("sub_agent_balance_requests")
 }
 
 /// Agent-defined deposit/withdraw channels shown to their players

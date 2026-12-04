@@ -20,6 +20,7 @@ import { LeaderboardModule } from '../leaderboard/leaderboard.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { StorageService } from '../storage/storage.service';
+import { AgentBalanceModule } from './agent-balance.module';
 
 @Module({
   imports: [
@@ -32,6 +33,7 @@ import { StorageService } from '../storage/storage.service';
     PaymentsModule,
     NotificationsModule,
     AgentEventsModule,
+    AgentBalanceModule,
   ],
   controllers: [
     AgentAuthController,
