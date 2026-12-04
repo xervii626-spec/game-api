@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreateAdDto } from './dto/create-ad.dto';
 import { UpdateAdDto } from './dto/update-ad.dto';
 import { parsePagination } from '../common/utils/pagination.util';
+import { rewriteLocalMediaUrl } from '../common/utils/media-url.util';
 
 @Injectable()
 export class AdsService {
@@ -47,7 +48,7 @@ export class AdsService {
     return {
       items: rows.map((r) => ({
         id: r.id,
-        imageUrl: r.imageUrl,
+        imageUrl: rewriteLocalMediaUrl(r.imageUrl) ?? r.imageUrl,
         sortOrder: r.sortOrder,
       })),
     };
@@ -120,7 +121,7 @@ export class AdsService {
   }) {
     return {
       id: row.id,
-      imageUrl: row.imageUrl,
+      imageUrl: rewriteLocalMediaUrl(row.imageUrl) ?? row.imageUrl,
       imageKey: row.imageKey,
       sortOrder: row.sortOrder,
       isActive: row.isActive,

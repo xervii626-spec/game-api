@@ -5,6 +5,7 @@ import {
   Matches,
   MaxLength,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
 
 export class UpdateAgentPaymentMethodDto {
@@ -15,6 +16,7 @@ export class UpdateAgentPaymentMethodDto {
   name?: string;
 
   @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== '')
   @IsString()
   @MinLength(6)
   @MaxLength(30)
@@ -24,6 +26,7 @@ export class UpdateAgentPaymentMethodDto {
   phone?: string | null;
 
   @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== '')
   @IsString()
   @MaxLength(100)
   accountName?: string | null;
@@ -34,6 +37,7 @@ export class UpdateAgentPaymentMethodDto {
 
   /** Uploaded logo image URL — send null to remove the logo */
   @IsOptional()
+  @ValidateIf((_, v) => v !== null)
   @IsString()
   @MaxLength(500)
   logoUrl?: string | null;

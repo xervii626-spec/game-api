@@ -8,6 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AdminJwtPayload } from '../admin/admin-jwt.strategy';
 import { CreateAgentPaymentMethodDto } from './dto/create-agent-payment-method.dto';
 import { UpdateAgentPaymentMethodDto } from './dto/update-agent-payment-method.dto';
+import { rewriteLocalMediaUrl } from '../common/utils/media-url.util';
 
 @Injectable()
 export class AgentPaymentMethodsService {
@@ -157,7 +158,7 @@ export class AgentPaymentMethodsService {
       name: row.name,
       phone: row.phone,
       accountName: row.accountName,
-      logoUrl: row.logoUrl,
+      logoUrl: rewriteLocalMediaUrl(row.logoUrl),
       isActive: row.isActive,
       sortOrder: row.sortOrder,
       createdAt: row.createdAt,

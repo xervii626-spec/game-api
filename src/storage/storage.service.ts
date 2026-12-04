@@ -36,6 +36,8 @@ export class StorageService {
   constructor(private readonly config: ConfigService) {
     this.bucket = this.config.get<string>('s3.bucket') ?? '';
     this.publicBaseUrl = this.config.get<string>('s3.publicBaseUrl') ?? '';
+    // PUBLIC_API_URL must be set in production (e.g. https://game-api-2.onrender.com).
+    // Without it, local mode stores localhost URLs that browsers cannot load.
     this.publicApiUrl =
       this.config.get<string>('publicApiUrl') ||
       `http://localhost:${this.config.get<number>('port') ?? 5000}`;

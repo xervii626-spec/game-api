@@ -17,6 +17,7 @@ import { PlayerEventsService } from '../player-events/player-events.service';
 import { QuestProgressService } from '../quest/quest-progress.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SubAgentBalanceService } from '../agent/sub-agent-balance.service';
+import { rewriteLocalMediaUrl } from '../common/utils/media-url.util';
 
 @Injectable()
 export class PaymentsService {
@@ -558,7 +559,7 @@ export class PaymentsService {
       name: row.name,
       phone: row.phone,
       accountName: row.accountName,
-      logoUrl: row.logoUrl ?? null,
+      logoUrl: rewriteLocalMediaUrl(row.logoUrl ?? null),
       isActive: row.isActive,
       sortOrder: row.sortOrder,
       short: row.name.slice(0, 4).toUpperCase(),
