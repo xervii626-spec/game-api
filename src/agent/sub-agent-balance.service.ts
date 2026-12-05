@@ -17,8 +17,10 @@ type LockedAgent = {
 
 /**
  * Agent float credit in MMK (master + sub).
- * - Sub player deposit → debit sub float; withdraw → credit sub
- * - Master funds subs only by transferring from master float
+ * Player payments: method does not matter — only MMK amount.
+ * - Deposit approve → debit owning agent float
+ * - Withdraw approve → credit owning agent float
+ * - Master funds subs by transferring from master float
  * - Admin credits/debits master float directly
  */
 @Injectable()
@@ -30,7 +32,8 @@ export class SubAgentBalanceService {
   }
 
   /**
-   * Apply player payment to the owning agent's float (sub only).
+   * Apply player payment to the owning agent's float (master or sub).
+   * Amount-only — payment method is ignored.
    * Must run inside the same DB transaction as the payment approve.
    */
   async applyPlayerPayment(
@@ -42,7 +45,7 @@ export class SubAgentBalanceService {
     if (agentId == null) return { applied: false, balanceMmk: null };
 
     const row = await this.lockAgent(agentId, tx);
-    if (row.role !== 'sub_agent') {
+    if (row.role !== 'sub_agent' && row.role !== 'master_agent') {
       return { applied: false, balanceMmk: null };
     }
 
@@ -51,11 +54,12 @@ export class SubAgentBalanceService {
       throw new BadRequestException('Amount must be positive');
     }
 
+    const label = row.role === 'master_agent' ? 'Master-agent' : 'Sub-agent';
     let next = toDecimal(row.balance_mmk);
     if (type === 'deposit') {
       if (next.lt(amount)) {
         throw new BadRequestException(
-          `Sub-agent balance insufficient (have ${this.formatMmk(next)} MMK, need ${this.formatMmk(amount)} MMK)`,
+          `${label} balance insufficient (have ${this.formatMmk(next)} MMK, need ${this.formatMmk(amount)} MMK)`,
         );
       }
       next = next.minus(amount);

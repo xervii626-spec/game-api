@@ -342,8 +342,7 @@ export class PaymentsService {
 
       let snap;
       if (row.type === 'deposit') {
-        // Sub-agent float: debit first (blocks approve when insufficient).
-        // Master-owned players skip (no balance rule).
+        // Agent float (master or sub): debit by MMK amount (method ignored).
         await this.subBalances.applyPlayerPayment(
           row.agentId,
           'deposit',

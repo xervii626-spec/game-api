@@ -284,7 +284,7 @@ export class AgentPaymentsService {
 
       let snap;
       if (row.type === 'deposit') {
-        // Sub requester float is always affected (this path is sub→master).
+        // Agent float by MMK amount only (method ignored).
         await this.subBalances.applyPlayerPayment(
           row.requesterId,
           'deposit',
