@@ -118,7 +118,8 @@ export class AgentAuthService {
       parentId: agent.parentId,
       isActive: agent.isActive,
       balanceMmk:
-        agent.role === 'sub_agent' && agent.balanceMmk != null
+        (agent.role === 'sub_agent' || agent.role === 'master_agent') &&
+        agent.balanceMmk != null
           ? Number(agent.balanceMmk).toFixed(2)
           : null,
     };

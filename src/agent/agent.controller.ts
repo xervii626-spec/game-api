@@ -216,6 +216,36 @@ export class AgentController {
     return this.agents.rejectBalanceRequest(agent, id, dto.note);
   }
 
+  // ─── Master → Admin float requests ──────────────────────────
+
+  @Roles('master_agent')
+  @Get('master-balance-requests')
+  listMasterBalanceRequests(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Query('status') status?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.agents.listMasterBalanceRequestsForAgent(agent, {
+      status,
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 20,
+    });
+  }
+
+  @Roles('master_agent')
+  @Post('master-balance-requests')
+  createMasterBalanceRequest(
+    @CurrentAdmin() agent: AdminJwtPayload,
+    @Body() dto: CreateBalanceRequestDto,
+  ) {
+    return this.agents.createMasterBalanceRequest(
+      agent,
+      dto.amountMmk,
+      dto.note,
+    );
+  }
+
   @Get('players')
   listPlayers(
     @CurrentAdmin() agent: AdminJwtPayload,
