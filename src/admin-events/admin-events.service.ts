@@ -12,6 +12,7 @@ export type AdminBigWinPayload = {
   thresholdMmk: string;
   agentId: number | null;
   gameId: number | null;
+  gameName?: string | null;
 };
 
 export type AdminRealtimeEvent = {

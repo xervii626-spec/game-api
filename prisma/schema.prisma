@@ -378,6 +378,8 @@ model BigWinEvent {
   playerId   Int      @map("player_id")
   agentId    Int?     @map("agent_id")
   gameId     Int?     @map("game_id")
+  /// CMS / provider display name (resolved at record time)
+  gameName   String?  @map("game_name") @db.VarChar(120)
   amountUsd  Decimal  @map("amount_usd") @db.Decimal(18, 4)
   amountMmk  Decimal  @map("amount_mmk") @db.Decimal(18, 2)
   rateUsed   Decimal  @map("rate_used") @db.Decimal(18, 4)

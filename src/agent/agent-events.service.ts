@@ -12,6 +12,7 @@ export type AgentBigWinPayload = {
   amountMmk: string;
   thresholdMmk: string;
   gameId: number | null;
+  gameName?: string | null;
 };
 
 export type AgentRealtimeEvent = {

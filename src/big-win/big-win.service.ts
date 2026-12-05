@@ -6,6 +6,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { AdminEventsService } from '../admin-events/admin-events.service';
 import { AgentEventsService } from '../agent/agent-events.service';
+import { GamesService } from '../games/games.service';
 import { formatMoney, toDecimal } from '../common/utils/money.util';
 import { parsePagination } from '../common/utils/pagination.util';
 
@@ -14,6 +15,7 @@ export type BigWinPublicItem = {
   displayName: string;
   amountMmk: string;
   gameId: number | null;
+  gameName: string | null;
   createdAt: string;
 };
 
@@ -27,6 +29,7 @@ export class BigWinService {
     private readonly settings: SettingsService,
     private readonly adminEvents: AdminEventsService,
     private readonly agentEvents: AgentEventsService,
+    private readonly games: GamesService,
   ) {}
 
   /** After a successful RGS win (deposit). Never throw into RGS path. */
@@ -60,11 +63,16 @@ export class BigWinService {
       });
       if (!player) return;
 
+      const gameId = params.gameId ?? null;
+      const gameName =
+        gameId != null ? await this.games.resolveGameName(gameId) : null;
+
       const row = await this.prisma.bigWinEvent.create({
         data: {
           playerId: player.id,
           agentId: player.agentId,
-          gameId: params.gameId ?? null,
+          gameId,
+          gameName,
           amountUsd: new Prisma.Decimal(amountUsd),
           amountMmk: new Prisma.Decimal(amountMmk.toFixed(2)),
           rateUsed: new Prisma.Decimal(rate),
@@ -85,6 +93,7 @@ export class BigWinService {
         thresholdMmk: matched,
         agentId: player.agentId,
         gameId: row.gameId,
+        gameName: row.gameName,
       };
 
       this.adminEvents.emitBigWin(payload);
@@ -99,6 +108,7 @@ export class BigWinService {
           amountMmk: payload.amountMmk,
           thresholdMmk: payload.thresholdMmk,
           gameId: payload.gameId,
+          gameName: payload.gameName,
         });
       }
     } catch (e) {
@@ -126,11 +136,48 @@ export class BigWinService {
       orderBy: { id: 'desc' },
       take,
     });
+    const enriched = await this.withGameNames(rows);
     const threshold = await this.settings.getBigWinThresholdMmk();
     return {
       thresholdMmk: threshold,
-      items: rows.map((r) => this.toPublic(r)),
+      items: enriched.map((r) => this.toPublic(r)),
     };
+  }
+
+  async listForPlayer(
+    playerId: number,
+    params: { page?: number | string; limit?: number | string } = {},
+  ) {
+    const { page, limit: take, skip } = parsePagination(params, {
+      limit: 20,
+      maxLimit: 50,
+    });
+    const where = { playerId };
+    const [rows, total] = await Promise.all([
+      this.prisma.bigWinEvent.findMany({
+        where,
+        orderBy: { id: 'desc' },
+        skip,
+        take,
+      }),
+      this.prisma.bigWinEvent.count({ where }),
+    ]);
+    const enriched = await this.withGameNames(rows);
+    return {
+      page,
+      limit: take,
+      total,
+      items: enriched.map((r) => this.serializeEvent(r)),
+    };
+  }
+
+  async getForPlayer(playerId: number, id: number) {
+    const row = await this.prisma.bigWinEvent.findFirst({
+      where: { id, playerId },
+    });
+    if (!row) return null;
+    const [enriched] = await this.withGameNames([row]);
+    return this.serializeEvent(enriched);
   }
 
   async listForAgentIds(
@@ -152,20 +199,12 @@ export class BigWinService {
         where: { agentId: { in: agentIds } },
       }),
     ]);
+    const enriched = await this.withGameNames(rows);
     return {
       page,
       limit: take,
       total,
-      items: rows.map((r) => ({
-        id: r.id,
-        playerId: r.playerId,
-        username: r.username,
-        nickname: r.nickname,
-        amountUsd: r.amountUsd.toString(),
-        amountMmk: r.amountMmk.toString(),
-        gameId: r.gameId,
-        createdAt: r.createdAt.toISOString(),
-      })),
+      items: enriched.map((r) => this.serializeEvent(r)),
     };
   }
 
@@ -176,31 +215,130 @@ export class BigWinService {
         orderBy: { id: 'desc' },
         skip,
         take: limit,
-        include: {
-          player: {
-            select: { id: true, username: true, nickname: true, agentId: true },
-          },
-        },
       }),
       this.prisma.bigWinEvent.count(),
     ]);
+
+    const enriched = await this.withGameNames(rows);
+
+    const agentIds = [
+      ...new Set(
+        enriched
+          .map((r) => r.agentId)
+          .filter((id): id is number => id != null),
+      ),
+    ];
+    const agents =
+      agentIds.length === 0
+        ? []
+        : await this.prisma.adminUser.findMany({
+            where: { id: { in: agentIds } },
+            select: {
+              id: true,
+              username: true,
+              displayName: true,
+              role: true,
+            },
+          });
+    const agentMap = new Map(agents.map((a) => [a.id, a]));
 
     return {
       page,
       limit,
       total,
-      items: rows.map((r) => ({
-        id: r.id,
-        playerId: r.playerId,
-        username: r.username,
-        nickname: r.nickname,
-        amountUsd: r.amountUsd.toString(),
-        amountMmk: r.amountMmk.toString(),
-        rateUsed: r.rateUsed.toString(),
-        gameId: r.gameId,
-        agentId: r.agentId,
-        createdAt: r.createdAt.toISOString(),
-      })),
+      items: enriched.map((r) => {
+        const agent = r.agentId != null ? agentMap.get(r.agentId) : null;
+        return {
+          ...this.serializeEvent(r),
+          agentId: r.agentId,
+          agentUsername: agent?.username ?? null,
+          agentDisplayName: agent?.displayName ?? null,
+          agentRole: agent?.role ?? null,
+        };
+      }),
+    };
+  }
+
+  /**
+   * Fill missing gameName from CMS (and persist) for older rows.
+   */
+  private async withGameNames<
+    T extends {
+      id: number;
+      gameId: number | null;
+      gameName: string | null;
+    },
+  >(rows: T[]): Promise<T[]> {
+    const missingIds = [
+      ...new Set(
+        rows
+          .filter((r) => r.gameId != null && !r.gameName)
+          .map((r) => r.gameId as number),
+      ),
+    ];
+    if (missingIds.length === 0) return rows;
+
+    const resolved = new Map<number, string | null>();
+    await Promise.all(
+      missingIds.map(async (id) => {
+        resolved.set(id, await this.games.resolveGameName(id));
+      }),
+    );
+
+    const updates: Promise<unknown>[] = [];
+    const out = rows.map((r) => {
+      if (r.gameName || r.gameId == null) return r;
+      const name = resolved.get(r.gameId) ?? null;
+      if (name) {
+        updates.push(
+          this.prisma.bigWinEvent.update({
+            where: { id: r.id },
+            data: { gameName: name },
+          }),
+        );
+        return { ...r, gameName: name };
+      }
+      return r;
+    });
+    if (updates.length) {
+      void Promise.all(updates).catch((e) =>
+        this.log.warn(
+          `gameName backfill failed: ${e instanceof Error ? e.message : String(e)}`,
+        ),
+      );
+    }
+    return out;
+  }
+
+  private serializeEvent(r: {
+    id: number;
+    playerId: number;
+    username: string;
+    nickname: string;
+    amountUsd: Prisma.Decimal;
+    amountMmk: Prisma.Decimal;
+    rateUsed: Prisma.Decimal;
+    gameId: number | null;
+    gameName: string | null;
+    agentId: number | null;
+    createdAt: Date;
+  }) {
+    const gameLabel =
+      r.gameName ||
+      (r.gameId != null ? `Game #${r.gameId}` : null);
+    return {
+      id: r.id,
+      playerId: r.playerId,
+      username: r.username,
+      nickname: r.nickname,
+      amountUsd: r.amountUsd.toString(),
+      amountMmk: r.amountMmk.toString(),
+      rateUsed: r.rateUsed.toString(),
+      gameId: r.gameId,
+      gameName: r.gameName,
+      gameLabel,
+      agentId: r.agentId,
+      createdAt: r.createdAt.toISOString(),
     };
   }
 
@@ -217,6 +355,7 @@ export class BigWinService {
     nickname: string;
     amountMmk: Prisma.Decimal | string;
     gameId: number | null;
+    gameName?: string | null;
     createdAt: Date;
   }): BigWinPublicItem {
     return {
@@ -224,6 +363,7 @@ export class BigWinService {
       displayName: this.maskName(row.nickname || row.username),
       amountMmk: row.amountMmk.toString(),
       gameId: row.gameId,
+      gameName: row.gameName ?? null,
       createdAt: row.createdAt.toISOString(),
     };
   }
