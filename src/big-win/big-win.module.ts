@@ -6,15 +6,18 @@ import { SettingsModule } from '../settings/settings.module';
 import { AdminEventsModule } from '../admin-events/admin-events.module';
 import { AgentEventsModule } from '../agent/agent-events.module';
 import { GamesModule } from '../games/games.module';
-import { AuthModule } from '../auth/auth.module';
 
+/**
+ * Do not import AuthModule here — WalletModule → BigWinModule and
+ * AuthModule → … → WalletModule would create a circular import (AuthModule
+ * becomes undefined at boot). JwtAuthGuard works via AppModule's AuthModule.
+ */
 @Module({
   imports: [
     SettingsModule,
     AdminEventsModule,
     AgentEventsModule,
     GamesModule,
-    AuthModule,
   ],
   controllers: [BigWinController, PlayerBigWinsController],
   providers: [BigWinService],
