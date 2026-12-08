@@ -46,6 +46,21 @@ export class GamesService {
   }
 
   /**
+   * Memory-only name lookup — never hits CMS.
+   * Use on hot RGS win path; cold miss → backfill via resolveGameName.
+   */
+  peekCachedGameName(
+    gameId: number | string | null | undefined,
+  ): string | null {
+    if (gameId == null || gameId === '') return null;
+    const id = String(gameId).trim();
+    if (!id) return null;
+    const hit = this.cache.get(`game-name:${id}`);
+    if (!hit || hit.expiresAt <= Date.now()) return null;
+    return typeof hit.data === 'string' ? hit.data : null;
+  }
+
+  /**
    * Resolve a CMS game display name by provider/CMS game id.
    * Cached; returns null when CMS has no match.
    */

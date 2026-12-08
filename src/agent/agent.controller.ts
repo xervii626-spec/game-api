@@ -120,6 +120,8 @@ export class AgentController {
     @CurrentAdmin() agent: AdminJwtPayload,
     @Query('metric') metric?: string,
     @Query('period') period?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
     @Query('limit') limit?: string,
   ) {
     return this.agents.listLeaderboard(
@@ -127,6 +129,8 @@ export class AgentController {
       (metric as 'win' | 'bet' | 'net' | 'biggest') || 'win',
       (period as 'day' | 'week' | 'all') || 'day',
       limit ? Number(limit) : 50,
+      startDate || null,
+      endDate || null,
     );
   }
 

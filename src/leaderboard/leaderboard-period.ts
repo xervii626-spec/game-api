@@ -57,3 +57,32 @@ export function resolvePeriodKey(
   if (period === 'week') return yangonWeekKey(d);
   return 'all';
 }
+
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Validate YYYY-MM-DD (Yangon calendar key). */
+export function assertDateKey(value: string, label = 'date'): string {
+  const v = (value || '').trim();
+  if (!DATE_KEY_RE.test(v)) {
+    throw new Error(`Invalid ${label}; use YYYY-MM-DD`);
+  }
+  const [y, m, d] = v.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== m - 1 ||
+    dt.getUTCDate() !== d
+  ) {
+    throw new Error(`Invalid ${label}; use YYYY-MM-DD`);
+  }
+  return v;
+}
+
+/** Inclusive day count between two YYYY-MM-DD keys (UTC date math). */
+export function inclusiveDaySpan(startKey: string, endKey: string): number {
+  const [ys, ms, ds] = startKey.split('-').map(Number);
+  const [ye, me, de] = endKey.split('-').map(Number);
+  const a = Date.UTC(ys, ms - 1, ds);
+  const b = Date.UTC(ye, me - 1, de);
+  return Math.floor((b - a) / 86_400_000) + 1;
+}

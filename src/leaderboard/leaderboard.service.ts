@@ -4,12 +4,27 @@ import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import {
   LeaderboardPeriod,
+  assertDateKey,
   currentPeriodKeys,
+  inclusiveDaySpan,
   resolvePeriodKey,
 } from './leaderboard-period';
 import { formatMoney, toDecimal } from '../common/utils/money.util';
 
 export type LeaderboardMetric = 'win' | 'bet' | 'net' | 'biggest';
+
+/** Cap custom calendar span so range scans stay bounded. */
+const MAX_RANGE_DAYS = 92;
+
+type AggRow = {
+  playerId: number;
+  username: string;
+  nickname: string;
+  totalWinUsd: Prisma.Decimal;
+  totalBetUsd: Prisma.Decimal;
+  netUsd: Prisma.Decimal;
+  biggestWinUsd: Prisma.Decimal;
+};
 
 @Injectable()
 export class LeaderboardService {
@@ -106,24 +121,42 @@ export class LeaderboardService {
 
   async list(params: {
     metric: LeaderboardMetric;
-    period: LeaderboardPeriod;
+    period?: LeaderboardPeriod;
+    /** Yangon YYYY-MM-DD — enables custom range (day rollups aggregated). */
+    startDate?: string | null;
+    /** Yangon YYYY-MM-DD — omit = same as start (one day). */
+    endDate?: string | null;
     limit?: number;
     agentIds?: number[] | null;
     maskNames?: boolean;
   }) {
     const metric = params.metric;
-    const period = params.period;
     if (!['win', 'bet', 'net', 'biggest'].includes(metric)) {
       throw new BadRequestException('Invalid metric');
     }
+
+    const take = Math.min(Math.max(params.limit ?? 50, 1), 100);
+    const mmkPerUsd = await this.settings.getMmkPerUsd();
+
+    const startRaw = params.startDate?.trim() || null;
+    if (startRaw) {
+      return this.listDateRange({
+        metric,
+        startDate: startRaw,
+        endDate: params.endDate?.trim() || null,
+        take,
+        mmkPerUsd,
+        agentIds: params.agentIds,
+        maskNames: params.maskNames,
+      });
+    }
+
+    const period = params.period ?? 'day';
     if (!['day', 'week', 'all'].includes(period)) {
       throw new BadRequestException('Invalid period');
     }
 
-    const take = Math.min(Math.max(params.limit ?? 50, 1), 100);
     const periodKey = resolvePeriodKey(period);
-    const mmkPerUsd = await this.settings.getMmkPerUsd();
-
     const orderField =
       metric === 'win'
         ? 'totalWinUsd'
@@ -136,9 +169,7 @@ export class LeaderboardService {
     const where: Prisma.LeaderboardStatWhereInput = {
       period,
       periodKey,
-      ...(params.agentIds
-        ? { agentId: { in: params.agentIds } }
-        : {}),
+      ...(params.agentIds ? { agentId: { in: params.agentIds } } : {}),
     };
 
     const rows = await this.prisma.leaderboardStat.findMany({
@@ -151,32 +182,141 @@ export class LeaderboardService {
       metric,
       period,
       periodKey,
+      startDate: null as string | null,
+      endDate: null as string | null,
       timezone: 'Asia/Yangon',
       mmkPerUsd,
-      items: rows.map((r, idx) => {
-        const valueUsd =
-          metric === 'win'
-            ? r.totalWinUsd.toString()
-            : metric === 'bet'
-              ? r.totalBetUsd.toString()
-              : metric === 'net'
-                ? r.netUsd.toString()
-                : r.biggestWinUsd.toString();
-        return {
-          rank: idx + 1,
-          playerId: params.maskNames ? undefined : r.playerId,
-          displayName: params.maskNames
-            ? this.maskName(r.nickname || r.username)
-            : r.nickname || r.username,
-          username: params.maskNames ? undefined : r.username,
-          valueUsd: formatMoney(valueUsd),
-          valueMmk: this.settings.usdToMmk(valueUsd, mmkPerUsd),
-          totalWinUsd: formatMoney(r.totalWinUsd.toString()),
-          totalBetUsd: formatMoney(r.totalBetUsd.toString()),
-          netUsd: formatMoney(r.netUsd.toString()),
-          biggestWinUsd: formatMoney(r.biggestWinUsd.toString()),
-        };
-      }),
+      items: rows.map((r, idx) =>
+        this.toItem(
+          {
+            playerId: r.playerId,
+            username: r.username,
+            nickname: r.nickname,
+            totalWinUsd: r.totalWinUsd,
+            totalBetUsd: r.totalBetUsd,
+            netUsd: r.netUsd,
+            biggestWinUsd: r.biggestWinUsd,
+          },
+          idx,
+          metric,
+          mmkPerUsd,
+          params.maskNames,
+        ),
+      ),
+    };
+  }
+
+  /**
+   * One SQL: SUM day rollups between start..end (inclusive).
+   * No end → single day. No per-player loops / N+1.
+   */
+  private async listDateRange(params: {
+    metric: LeaderboardMetric;
+    startDate: string;
+    endDate: string | null;
+    take: number;
+    mmkPerUsd: string;
+    agentIds?: number[] | null;
+    maskNames?: boolean;
+  }) {
+    let start: string;
+    let end: string;
+    try {
+      start = assertDateKey(params.startDate, 'startDate');
+      end = assertDateKey(params.endDate || params.startDate, 'endDate');
+    } catch (e) {
+      throw new BadRequestException(
+        e instanceof Error ? e.message : 'Invalid date',
+      );
+    }
+    if (end < start) {
+      throw new BadRequestException('endDate must be on or after startDate');
+    }
+    const span = inclusiveDaySpan(start, end);
+    if (span > MAX_RANGE_DAYS) {
+      throw new BadRequestException(
+        `Date range max is ${MAX_RANGE_DAYS} days`,
+      );
+    }
+
+    const orderSql =
+      params.metric === 'win'
+        ? Prisma.raw('total_win_usd')
+        : params.metric === 'bet'
+          ? Prisma.raw('total_bet_usd')
+          : params.metric === 'net'
+            ? Prisma.raw('net_usd')
+            : Prisma.raw('biggest_win_usd');
+
+    const agentIds = params.agentIds?.filter((id) => id > 0) ?? null;
+    const agentFilter =
+      agentIds && agentIds.length > 0
+        ? Prisma.sql`AND agent_id IN (${Prisma.join(agentIds)})`
+        : Prisma.empty;
+
+    const rows = await this.prisma.$queryRaw<AggRow[]>`
+      SELECT
+        player_id AS "playerId",
+        MAX(username) AS username,
+        MAX(nickname) AS nickname,
+        SUM(total_win_usd) AS "totalWinUsd",
+        SUM(total_bet_usd) AS "totalBetUsd",
+        SUM(total_win_usd) - SUM(total_bet_usd) AS "netUsd",
+        MAX(biggest_win_usd) AS "biggestWinUsd"
+      FROM leaderboard_stats
+      WHERE period = 'day'
+        AND period_key >= ${start}
+        AND period_key <= ${end}
+        ${agentFilter}
+      GROUP BY player_id
+      ORDER BY ${orderSql} DESC
+      LIMIT ${params.take}
+    `;
+
+    const periodKey = start === end ? start : `${start}..${end}`;
+
+    return {
+      metric: params.metric,
+      period: 'custom' as const,
+      periodKey,
+      startDate: start,
+      endDate: end,
+      timezone: 'Asia/Yangon',
+      mmkPerUsd: params.mmkPerUsd,
+      items: rows.map((r, idx) =>
+        this.toItem(r, idx, params.metric, params.mmkPerUsd, params.maskNames),
+      ),
+    };
+  }
+
+  private toItem(
+    r: AggRow,
+    idx: number,
+    metric: LeaderboardMetric,
+    mmkPerUsd: string,
+    maskNames?: boolean,
+  ) {
+    const valueUsd =
+      metric === 'win'
+        ? r.totalWinUsd.toString()
+        : metric === 'bet'
+          ? r.totalBetUsd.toString()
+          : metric === 'net'
+            ? r.netUsd.toString()
+            : r.biggestWinUsd.toString();
+    return {
+      rank: idx + 1,
+      playerId: maskNames ? undefined : r.playerId,
+      displayName: maskNames
+        ? this.maskName(r.nickname || r.username)
+        : r.nickname || r.username,
+      username: maskNames ? undefined : r.username,
+      valueUsd: formatMoney(valueUsd),
+      valueMmk: this.settings.usdToMmk(valueUsd, mmkPerUsd),
+      totalWinUsd: formatMoney(r.totalWinUsd.toString()),
+      totalBetUsd: formatMoney(r.totalBetUsd.toString()),
+      netUsd: formatMoney(r.netUsd.toString()),
+      biggestWinUsd: formatMoney(r.biggestWinUsd.toString()),
     };
   }
 

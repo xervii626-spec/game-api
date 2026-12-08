@@ -22,10 +22,27 @@ const DEFAULT_BIG_WIN_THRESHOLD_MMK = '100000';
 
 @Injectable()
 export class SettingsService implements OnModuleInit {
+  /** Short TTL — win path hits these often; invalidate on writes. */
+  private static readonly CACHE_TTL_MS = 30_000;
+  private rateCache: { value: string; expiresAt: number } | null = null;
+  private thresholdCache: {
+    minMmk: string;
+    activeAsc: string[];
+    expiresAt: number;
+  } | null = null;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
   ) {}
+
+  private invalidateRateCache() {
+    this.rateCache = null;
+  }
+
+  private invalidateThresholdCache() {
+    this.thresholdCache = null;
+  }
 
   async onModuleInit() {
     const existing = await this.prisma.platformSetting.findUnique({
@@ -98,11 +115,20 @@ export class SettingsService implements OnModuleInit {
 
   /** MMK amount for 1 USD */
   async getMmkPerUsd(): Promise<string> {
+    const now = Date.now();
+    if (this.rateCache && this.rateCache.expiresAt > now) {
+      return this.rateCache.value;
+    }
     const row = await this.prisma.platformSetting.findUnique({
       where: { key: SETTING_MMK_PER_USD },
     });
     const raw = row?.value ?? String(this.config.get('mmkPerUsd') ?? '4500');
-    return formatMoney(toDecimal(raw));
+    const value = formatMoney(toDecimal(raw));
+    this.rateCache = {
+      value,
+      expiresAt: now + SettingsService.CACHE_TTL_MS,
+    };
+    return value;
   }
 
   async setMmkPerUsd(rate: string) {
@@ -115,6 +141,7 @@ export class SettingsService implements OnModuleInit {
       create: { key: SETTING_MMK_PER_USD, value },
       update: { value },
     });
+    this.invalidateRateCache();
     return { key: SETTING_MMK_PER_USD, mmkPerUsd: value };
   }
 
@@ -294,32 +321,60 @@ export class SettingsService implements OnModuleInit {
    * Falls back to legacy setting / default if no active rows.
    */
   async getBigWinThresholdMmk(): Promise<string> {
-    const min = await this.prisma.bigWinThreshold.findFirst({
-      where: { isActive: true },
-      orderBy: { amountMmk: 'asc' },
-      select: { amountMmk: true },
-    });
-    if (min) return toDecimal(min.amountMmk.toString()).toFixed(2);
-
-    const row = await this.prisma.platformSetting.findUnique({
-      where: { key: SETTING_BIG_WIN_THRESHOLD_MMK },
-    });
-    return toDecimal(row?.value ?? DEFAULT_BIG_WIN_THRESHOLD_MMK).toFixed(2);
+    const snap = await this.getActiveThresholdSnapshot();
+    return snap.minMmk;
   }
 
   /** Highest active threshold that this win amount meets (for display). */
   async matchBigWinThresholdMmk(amountMmk: string): Promise<string | null> {
     const amt = toDecimal(amountMmk);
     if (amt.lte(0)) return null;
-    const row = await this.prisma.bigWinThreshold.findFirst({
-      where: {
-        isActive: true,
-        amountMmk: { lte: new Prisma.Decimal(amt.toFixed(2)) },
-      },
-      orderBy: { amountMmk: 'desc' },
+    const snap = await this.getActiveThresholdSnapshot();
+    let matched: string | null = null;
+    for (const t of snap.activeAsc) {
+      if (amt.gte(toDecimal(t))) matched = t;
+      else break;
+    }
+    return matched;
+  }
+
+  /** Cached active thresholds (asc) + min — used on every RGS win check. */
+  private async getActiveThresholdSnapshot(): Promise<{
+    minMmk: string;
+    activeAsc: string[];
+  }> {
+    const now = Date.now();
+    if (this.thresholdCache && this.thresholdCache.expiresAt > now) {
+      return {
+        minMmk: this.thresholdCache.minMmk,
+        activeAsc: this.thresholdCache.activeAsc,
+      };
+    }
+
+    const rows = await this.prisma.bigWinThreshold.findMany({
+      where: { isActive: true },
+      orderBy: { amountMmk: 'asc' },
       select: { amountMmk: true },
     });
-    return row ? toDecimal(row.amountMmk.toString()).toFixed(2) : null;
+    let activeAsc = rows.map((r) =>
+      toDecimal(r.amountMmk.toString()).toFixed(2),
+    );
+    if (activeAsc.length === 0) {
+      const row = await this.prisma.platformSetting.findUnique({
+        where: { key: SETTING_BIG_WIN_THRESHOLD_MMK },
+      });
+      const legacy = toDecimal(
+        row?.value ?? DEFAULT_BIG_WIN_THRESHOLD_MMK,
+      ).toFixed(2);
+      activeAsc = [legacy];
+    }
+    const minMmk = activeAsc[0];
+    this.thresholdCache = {
+      minMmk,
+      activeAsc,
+      expiresAt: now + SettingsService.CACHE_TTL_MS,
+    };
+    return { minMmk, activeAsc };
   }
 
   async listBigWinThresholds() {
@@ -346,6 +401,7 @@ export class SettingsService implements OnModuleInit {
           isActive: true,
         },
       });
+      this.invalidateThresholdCache();
       await this.syncLegacyBigWinSetting();
       return this.serializeThreshold(row);
     } catch (e) {
@@ -399,6 +455,7 @@ export class SettingsService implements OnModuleInit {
           ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
         },
       });
+      this.invalidateThresholdCache();
       await this.syncLegacyBigWinSetting();
       return this.serializeThreshold(row);
     } catch (e) {
@@ -424,6 +481,7 @@ export class SettingsService implements OnModuleInit {
     }
 
     await this.prisma.bigWinThreshold.delete({ where: { id } });
+    this.invalidateThresholdCache();
     await this.syncLegacyBigWinSetting();
     return { ok: true };
   }
@@ -451,6 +509,7 @@ export class SettingsService implements OnModuleInit {
         },
       });
     }
+    this.invalidateThresholdCache();
     await this.syncLegacyBigWinSetting();
     return {
       key: SETTING_BIG_WIN_THRESHOLD_MMK,

@@ -1389,6 +1389,8 @@ export class AgentService {
     metric: LeaderboardMetric = 'win',
     period: LeaderboardPeriod = 'day',
     limit = 50,
+    startDate: string | null = null,
+    endDate: string | null = null,
   ) {
     const agentIds =
       agent.role === 'master_agent'
@@ -1397,6 +1399,8 @@ export class AgentService {
     return this.leaderboard.list({
       metric,
       period,
+      startDate,
+      endDate,
       limit,
       agentIds,
       maskNames: false,

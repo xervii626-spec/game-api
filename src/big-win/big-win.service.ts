@@ -6,6 +6,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { AdminEventsService } from '../admin-events/admin-events.service';
 import { AgentEventsService } from '../agent/agent-events.service';
+import { PlayerEventsService } from '../player-events/player-events.service';
 import { GamesService } from '../games/games.service';
 import { formatMoney, toDecimal } from '../common/utils/money.util';
 import { parsePagination } from '../common/utils/pagination.util';
@@ -29,20 +30,31 @@ export class BigWinService {
     private readonly settings: SettingsService,
     private readonly adminEvents: AdminEventsService,
     private readonly agentEvents: AgentEventsService,
+    private readonly playerEvents: PlayerEventsService,
     private readonly games: GamesService,
   ) {}
 
-  /** After a successful RGS win (deposit). Never throw into RGS path. */
+  /**
+   * After a successful RGS win (deposit). Never throw into RGS path.
+   * Optional `player` skips a second DB lookup when wallet already has it.
+   */
   async maybeRecordWin(params: {
     playerId: number;
     amountUsd: string | number;
     gameId?: number | null;
+    player?: {
+      id: number;
+      username: string;
+      nickname: string;
+      agentId: number | null;
+    } | null;
   }): Promise<void> {
     try {
       const amountUsdDec = toDecimal(params.amountUsd);
       if (amountUsdDec.lte(0)) return;
       const amountUsd = formatMoney(amountUsdDec);
 
+      // Cached rate + min threshold — most wins exit here.
       const rate = await this.settings.getMmkPerUsd();
       const amountMmk = toDecimal(this.settings.usdToMmk(amountUsd, rate));
       const threshold = toDecimal(await this.settings.getBigWinThresholdMmk());
@@ -52,20 +64,24 @@ export class BigWinService {
         (await this.settings.matchBigWinThresholdMmk(amountMmk.toFixed(2))) ??
         threshold.toFixed(2);
 
-      const player = await this.prisma.player.findUnique({
-        where: { id: params.playerId },
-        select: {
-          id: true,
-          username: true,
-          nickname: true,
-          agentId: true,
-        },
-      });
+      const player =
+        params.player && params.player.id === params.playerId
+          ? params.player
+          : await this.prisma.player.findUnique({
+              where: { id: params.playerId },
+              select: {
+                id: true,
+                username: true,
+                nickname: true,
+                agentId: true,
+              },
+            });
       if (!player) return;
 
       const gameId = params.gameId ?? null;
+      // Cache-only on hot path — never wait on cold CMS.
       const gameName =
-        gameId != null ? await this.games.resolveGameName(gameId) : null;
+        gameId != null ? this.games.peekCachedGameName(gameId) : null;
 
       const row = await this.prisma.bigWinEvent.create({
         data: {
@@ -80,6 +96,11 @@ export class BigWinService {
           nickname: player.nickname,
         },
       });
+
+      // If CMS was cold/failed, keep trying in background (non-blocking).
+      if (gameId != null && !gameName) {
+        void this.backfillGameName(row.id, gameId);
+      }
 
       const item = this.toPublic(row);
       this.subject.next(item);
@@ -98,6 +119,14 @@ export class BigWinService {
 
       this.adminEvents.emitBigWin(payload);
 
+      this.playerEvents.emitBigWin(player.id, {
+        id: payload.id,
+        amountMmk: payload.amountMmk,
+        thresholdMmk: payload.thresholdMmk,
+        gameId: payload.gameId,
+        gameName: payload.gameName,
+      });
+
       if (player.agentId) {
         const audience = await this.resolveAgentAudience(player.agentId);
         this.agentEvents.emitBigWin(audience, {
@@ -114,6 +143,21 @@ export class BigWinService {
     } catch (e) {
       this.log.warn(
         `Big win record failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+
+  private async backfillGameName(eventId: number, gameId: number) {
+    try {
+      const name = await this.games.resolveGameName(gameId);
+      if (!name) return;
+      await this.prisma.bigWinEvent.update({
+        where: { id: eventId },
+        data: { gameName: name },
+      });
+    } catch (e) {
+      this.log.warn(
+        `gameName backfill #${eventId} failed: ${e instanceof Error ? e.message : String(e)}`,
       );
     }
   }

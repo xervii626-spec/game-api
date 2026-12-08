@@ -11,12 +11,20 @@ export type PlayerPaymentStatusPayload = {
   amountUsd: string;
 };
 
+export type PlayerBigWinPayload = {
+  id: number;
+  amountMmk: string;
+  thresholdMmk: string;
+  gameId: number | null;
+  gameName: string | null;
+};
+
 export type PlayerRealtimeEvent = {
-  type: 'payment_status';
-  action: 'approved' | 'rejected' | string;
+  type: 'payment_status' | 'big_win';
+  action: 'approved' | 'rejected' | 'big_win' | string;
   at: string;
   audiencePlayerId: number;
-  payload: PlayerPaymentStatusPayload;
+  payload: PlayerPaymentStatusPayload | PlayerBigWinPayload;
 };
 
 type SseTicket = {
@@ -74,6 +82,18 @@ export class PlayerEventsService {
     this.subject.next({
       type: 'payment_status',
       action,
+      at: new Date().toISOString(),
+      audiencePlayerId: playerId,
+      payload,
+    });
+  }
+
+  /** Own big-win toast for the player (in-game overlay). */
+  emitBigWin(playerId: number, payload: PlayerBigWinPayload) {
+    if (!playerId) return;
+    this.subject.next({
+      type: 'big_win',
+      action: 'big_win',
       at: new Date().toISOString(),
       audiencePlayerId: playerId,
       payload,

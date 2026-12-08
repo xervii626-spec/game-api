@@ -356,6 +356,9 @@ model LeaderboardStat {
   @@index([period, periodKey, agentId, totalBetUsd(sort: Desc)])
   @@index([period, periodKey, agentId, netUsd(sort: Desc)])
   @@index([period, periodKey, agentId, biggestWinUsd(sort: Desc)])
+  /// Custom calendar range: day rows → GROUP BY player
+  @@index([period, periodKey, playerId])
+  @@index([period, periodKey, agentId, playerId])
   @@map("leaderboard_stats")
 }
 

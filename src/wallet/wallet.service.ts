@@ -531,6 +531,12 @@ export class WalletService {
           playerId: dto.PlayerId,
           amountUsd,
           gameId: dto.GameId ?? null,
+          player: {
+            id: player.id,
+            username: player.username,
+            nickname: player.nickname,
+            agentId: player.agentId,
+          },
         });
         void this.leaderboard.onWin(dto.PlayerId, amountUsd);
         void this.questProgress.onWin(dto.PlayerId, amountUsd);
@@ -782,6 +788,12 @@ export class WalletService {
           playerId: dto.PlayerId,
           amountUsd: depositUsd,
           gameId: dto.GameId ?? null,
+          player: {
+            id: player.id,
+            username: player.username,
+            nickname: player.nickname,
+            agentId: player.agentId,
+          },
         });
         void this.leaderboard.onWin(dto.PlayerId, depositUsd);
         void this.questProgress.onWin(dto.PlayerId, depositUsd);
