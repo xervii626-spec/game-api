@@ -1,10 +1,11 @@
-import { Controller, Get, Put, Body, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Put, Body, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { AdminJwtAuthGuard } from '../admin/admin-jwt-auth.guard';
 import { AdminRolesGuard } from '../admin/admin-roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { SettingsService } from '../settings/settings.service';
 import { SummaryReportService } from './summary-report.service';
+import { SummaryService } from './summary.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SetFeePercentsDto } from './dto/set-fee-percents.dto';
 import type { SummaryPeriod } from './summary-period';
@@ -17,6 +18,7 @@ import type { SummaryPeriod } from './summary-period';
 export class AdminSummariesController {
   constructor(
     private readonly reports: SummaryReportService,
+    private readonly summaries: SummaryService,
     private readonly settings: SettingsService,
     private readonly prisma: PrismaService,
   ) {}
@@ -48,6 +50,12 @@ export class AdminSummariesController {
       page: page ? Number(page) : 1,
       limit: limit ? Number(limit) : 20,
     });
+  }
+
+  /** Rebuild bet/win/CUT/deposit/withdraw totals from history into daily summaries. */
+  @Post('summaries/rebuild')
+  rebuild() {
+    return this.summaries.rebuildFromHistory();
   }
 
   /** Sub agent → that id only. Master → master + downline subs. Else all active. */
