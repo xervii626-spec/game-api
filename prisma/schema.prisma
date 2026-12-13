@@ -107,6 +107,9 @@ model Transaction {
   amount                  Decimal  @db.Decimal(18, 4)
   /// Portion of a normal-play bet taken from bonusMoney (rest from realBalance)
   bonusPortion            Decimal  @default(0) @map("bonus_portion") @db.Decimal(18, 4)
+  /// Gross amount (bet or win). Wallet credit for wins = amount - feeUsd.
+  feeUsd                  Decimal  @default(0) @map("fee_usd") @db.Decimal(18, 4)
+  feePercent              Decimal  @default(0) @map("fee_percent") @db.Decimal(8, 4)
   currency                String   @db.Char(3)
   gameId                  Int?     @map("game_id")
   bonusDefId              Int?     @map("bonus_def_id")
@@ -177,10 +180,37 @@ model AdminUser {
   balanceRequestsReviewed SubAgentBalanceRequest[] @relation("BalanceRequestReviewer")
   masterBalanceRequests         MasterAgentBalanceRequest[] @relation("MasterBalanceRequestMaster")
   masterBalanceRequestsReviewed MasterAgentBalanceRequest[] @relation("MasterBalanceRequestReviewer")
+  dailySummaries                AgentDailySummary[]
 
   @@index([role, isActive])
   @@index([parentId])
   @@map("admin_users")
+}
+
+/// Pre-aggregated per-agent daily totals (Asia/Yangon dateKey)
+model AgentDailySummary {
+  id                 Int      @id @default(autoincrement())
+  dateKey            String   @map("date_key") @db.Char(10)
+  agentId            Int      @map("agent_id")
+  totalBetUsd        Decimal  @default(0) @map("total_bet_usd") @db.Decimal(18, 4)
+  totalWinUsd        Decimal  @default(0) @map("total_win_usd") @db.Decimal(18, 4)
+  totalWinFeeUsd     Decimal  @default(0) @map("total_win_fee_usd") @db.Decimal(18, 4)
+  totalDepositUsd     Decimal  @default(0) @map("total_deposit_usd") @db.Decimal(18, 4)
+  totalDepositFeeUsd  Decimal  @default(0) @map("total_deposit_fee_usd") @db.Decimal(18, 4)
+  totalWithdrawUsd    Decimal  @default(0) @map("total_withdraw_usd") @db.Decimal(18, 4)
+  totalWithdrawFeeUsd Decimal  @default(0) @map("total_withdraw_fee_usd") @db.Decimal(18, 4)
+  betCount            Int      @default(0) @map("bet_count")
+  winCount            Int      @default(0) @map("win_count")
+  depositCount        Int      @default(0) @map("deposit_count")
+  withdrawCount       Int      @default(0) @map("withdraw_count")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  agent AdminUser @relation(fields: [agentId], references: [id])
+
+  @@unique([dateKey, agentId])
+  @@index([agentId, dateKey])
+  @@index([dateKey])
+  @@map("agent_daily_summaries")
 }
 
 /// Sub-agent → Master: request more float credit (MMK)
@@ -428,6 +458,9 @@ model PaymentRequest {
   amountMmk    Decimal   @map("amount_mmk") @db.Decimal(18, 2)
   amountUsd    Decimal   @map("amount_usd") @db.Decimal(18, 4)
   rateUsed     Decimal   @map("rate_used") @db.Decimal(18, 4) // MMK per 1 USD at request time
+  feeUsd       Decimal   @default(0) @map("fee_usd") @db.Decimal(18, 4)
+  feePercent   Decimal   @default(0) @map("fee_percent") @db.Decimal(8, 4)
+  creditedUsd  Decimal?  @map("credited_usd") @db.Decimal(18, 4)
   method       String?   @db.VarChar(80) // snapshot of method name
   methodPhone  String?   @map("method_phone") @db.VarChar(30) // deposit receive phone snapshot
   reference    String?   @db.VarChar(100) // slip / txn ref / withdraw phone
@@ -465,6 +498,9 @@ model AgentPaymentRequest {
   amountMmk      Decimal   @map("amount_mmk") @db.Decimal(18, 2)
   amountUsd      Decimal   @map("amount_usd") @db.Decimal(18, 4)
   rateUsed       Decimal   @map("rate_used") @db.Decimal(18, 4)
+  feeUsd         Decimal   @default(0) @map("fee_usd") @db.Decimal(18, 4)
+  feePercent     Decimal   @default(0) @map("fee_percent") @db.Decimal(8, 4)
+  creditedUsd    Decimal?  @map("credited_usd") @db.Decimal(18, 4)
   method         String?   @db.VarChar(50)
   reference      String?   @db.VarChar(100)
   requesterNote  String?   @map("requester_note") @db.VarChar(255)

@@ -25,6 +25,10 @@ import { AgentEventsService } from '../agent/agent-events.service';
 import { QuestProgressService } from '../quest/quest-progress.service';
 import { BigWinService } from '../big-win/big-win.service';
 import { LeaderboardService } from '../leaderboard/leaderboard.service';
+import { SettingsService } from '../settings/settings.service';
+import { SummaryService } from '../summary/summary.service';
+import { calcWinFee } from '../summary/fee.util';
+import { yangonDateKey } from '../leaderboard/leaderboard-period';
 
 @Injectable()
 export class WalletService {
@@ -41,6 +45,8 @@ export class WalletService {
     private readonly questProgress: QuestProgressService,
     private readonly bigWins: BigWinService,
     private readonly leaderboard: LeaderboardService,
+    private readonly settings: SettingsService,
+    private readonly summaries: SummaryService,
   ) {}
 
   private operatorOk(operatorId: number): boolean {
@@ -336,6 +342,8 @@ export class WalletService {
           data: { platformTransactionId: BigInt(created.id) },
         });
 
+        await this.summaries.recordBet(player.agentId, amountUsd, tx);
+
         return {
           kind: 'ok' as const,
           snap,
@@ -462,6 +470,7 @@ export class WalletService {
     );
     const rgsId = BigInt(dto.RGSTransactionId);
     const bonusMode = dto.BonusDefId != null;
+    const { winFeePercent } = await this.settings.getFeePercents();
 
     try {
       const result = await this.prisma.$transaction(async (tx) => {
@@ -472,9 +481,31 @@ export class WalletService {
           return { kind: 'dup' as const };
         }
 
+        let betUsd = '0';
+        if (dto.RGSRelatedTransactionId != null) {
+          const related = await tx.transaction.findUnique({
+            where: {
+              rgsTransactionId: BigInt(dto.RGSRelatedTransactionId),
+            },
+          });
+          if (related?.direction === 'withdraw') {
+            betUsd = related.amount.toString();
+          }
+        }
+
+        let feeUsd = '0.0000';
+        let feePercent = '0.0000';
+        let creditUsd = amountUsd;
+        if (!bonusMode) {
+          const fee = calcWinFee(amountUsd, betUsd, winFeePercent);
+          feeUsd = fee.feeUsd;
+          feePercent = fee.feePercent;
+          creditUsd = fee.creditedUsd;
+        }
+
         const snap = bonusMode
           ? await this.balances.creditBonusWin(dto.PlayerId, amountUsd, tx)
-          : await this.balances.creditReal(dto.PlayerId, amountUsd, tx);
+          : await this.balances.creditReal(dto.PlayerId, creditUsd, tx);
 
         const created = await tx.transaction.create({
           data: {
@@ -487,6 +518,8 @@ export class WalletService {
             typeId: dto.TypeId,
             direction: 'deposit',
             amount: new Prisma.Decimal(amountUsd),
+            feeUsd: new Prisma.Decimal(feeUsd),
+            feePercent: new Prisma.Decimal(feePercent),
             currency: player.currency,
             gameId: dto.GameId ?? null,
             bonusDefId: dto.BonusDefId ?? null,
@@ -498,6 +531,8 @@ export class WalletService {
           where: { id: created.id },
           data: { platformTransactionId: BigInt(created.id) },
         });
+
+        await this.summaries.recordWin(player.agentId, amountUsd, feeUsd, tx);
 
         return {
           kind: 'ok' as const,
@@ -635,6 +670,7 @@ export class WalletService {
     );
     const rgsId = BigInt(dto.RGSTransactionId);
     const bonusMode = dto.BonusDefId != null;
+    const { winFeePercent } = await this.settings.getFeePercents();
 
     try {
       const result = await this.prisma.$transaction(async (tx) => {
@@ -671,6 +707,7 @@ export class WalletService {
             where: { id: withdrawTx.id },
             data: { platformTransactionId: BigInt(withdrawTx.id) },
           });
+          await this.summaries.recordBet(player.agentId, withdrawUsd, tx);
           if (toDecimal(depositUsd).gt(0)) {
             const depositTx = await tx.transaction.create({
               data: {
@@ -690,6 +727,12 @@ export class WalletService {
               where: { id: depositTx.id },
               data: { platformTransactionId: BigInt(depositTx.id) },
             });
+            await this.summaries.recordWin(
+              player.agentId,
+              depositUsd,
+              '0',
+              tx,
+            );
           }
           return {
             kind: 'ok' as const,
@@ -698,15 +741,16 @@ export class WalletService {
           };
         }
 
-        // Normal play: bonusMoney first, then real; wins always to realBalance
+        // Normal play: bonusMoney first, then real; win fee on net win
         const debit = await this.balances.debitPlayable(
           dto.PlayerId,
           withdrawUsd,
           tx,
         );
+        const fee = calcWinFee(depositUsd, withdrawUsd, winFeePercent);
         const snap = await this.balances.creditReal(
           dto.PlayerId,
-          depositUsd,
+          fee.creditedUsd,
           tx,
         );
         const withdrawTx = await tx.transaction.create({
@@ -727,6 +771,7 @@ export class WalletService {
           where: { id: withdrawTx.id },
           data: { platformTransactionId: BigInt(withdrawTx.id) },
         });
+        await this.summaries.recordBet(player.agentId, withdrawUsd, tx);
         if (toDecimal(depositUsd).gt(0)) {
           const depositTx = await tx.transaction.create({
             data: {
@@ -736,6 +781,8 @@ export class WalletService {
               typeId: dto.TypeId,
               direction: 'deposit',
               amount: new Prisma.Decimal(depositUsd),
+              feeUsd: new Prisma.Decimal(fee.feeUsd),
+              feePercent: new Prisma.Decimal(fee.feePercent),
               currency: player.currency,
               gameId: dto.GameId,
               bonusDefId: null,
@@ -746,6 +793,12 @@ export class WalletService {
             where: { id: depositTx.id },
             data: { platformTransactionId: BigInt(depositTx.id) },
           });
+          await this.summaries.recordWin(
+            player.agentId,
+            depositUsd,
+            fee.feeUsd,
+            tx,
+          );
         }
         return {
           kind: 'ok' as const,
@@ -882,6 +935,11 @@ export class WalletService {
         const bonusPortion = original.bonusPortion?.toString?.() ?? '0';
         const fromBonus = toDecimal(bonusPortion);
         const fromReal = toDecimal(amount).minus(fromBonus);
+        const playerRow = await tx.player.findUnique({
+          where: { id: dto.PlayerId },
+          select: { agentId: true },
+        });
+        const dayKey = yangonDateKey(original.createdAt);
 
         // Reverse withdraw: put money back into the buckets it came from
         let snap = bonusMode
@@ -893,8 +951,15 @@ export class WalletService {
               tx,
             );
 
+        await this.summaries.reverseDelta(
+          playerRow?.agentId,
+          { betUsd: amount, betCount: 1 },
+          tx,
+          dayKey,
+        );
+
         // Also reverse related wins (Deposit / W+D companion with same related id)
-        // Normal-play wins were credited to realBalance; provider-bonus wins to bonusWin
+        // Wallet was credited amount - feeUsd for normal play
         const relatedWins = await tx.transaction.findMany({
           where: {
             playerId: dto.PlayerId,
@@ -906,13 +971,28 @@ export class WalletService {
 
         for (const win of relatedWins) {
           const winBonus = win.bonusDefId != null;
+          const feeUsd = win.feeUsd?.toString?.() ?? '0';
+          const credited = formatMoney(
+            toDecimal(win.amount.toString()).minus(toDecimal(feeUsd)),
+          );
           snap = winBonus
             ? await this.balances.debitBonusWallets(
                 dto.PlayerId,
                 win.amount.toString(),
                 tx,
               )
-            : await this.balances.debitReal(dto.PlayerId, win.amount.toString(), tx);
+            : await this.balances.debitReal(dto.PlayerId, credited, tx);
+
+          await this.summaries.reverseDelta(
+            playerRow?.agentId,
+            {
+              winUsd: win.amount.toString(),
+              winFeeUsd: feeUsd,
+              winCount: 1,
+            },
+            tx,
+            yangonDateKey(win.createdAt),
+          );
 
           await tx.transaction.update({
             where: { id: win.id },

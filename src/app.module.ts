@@ -30,6 +30,7 @@ import { PaymentsModule } from './payments/payments.module';
 import { PushModule } from './push/push.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { HealthController } from './health.controller';
+import { SummaryModule } from './summary/summary.module';
 
 @Module({
   controllers: [HealthController],
@@ -76,6 +77,7 @@ import { HealthController } from './health.controller';
     NotificationsModule,
     AdminModule,
     AgentModule,
+    SummaryModule,
   ],
   providers: [
     {

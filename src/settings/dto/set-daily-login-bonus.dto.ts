@@ -1,10 +1,10 @@
 import { IsString, Matches } from 'class-validator';
 
 export class SetDailyLoginBonusDto {
-  /** USD credited to bonusMoney (play-only) */
+  /** MMK amount (converted to USD with current rate for wallet credit) */
   @IsString()
-  @Matches(/^\d+(\.\d{1,4})?$/, {
-    message: 'Amount must be a positive USD value (max 4 decimals)',
+  @Matches(/^\d+(\.\d{1,2})?$/, {
+    message: 'Amount must be a positive MMK value (max 2 decimals)',
   })
-  dailyLoginBonusUsd!: string;
+  dailyLoginBonusMmk!: string;
 }

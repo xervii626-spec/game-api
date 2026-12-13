@@ -9,6 +9,7 @@ import { SettingsModule } from '../settings/settings.module';
 import { QuestModule } from '../quest/quest.module';
 import { BigWinModule } from '../big-win/big-win.module';
 import { LeaderboardModule } from '../leaderboard/leaderboard.module';
+import { SummaryModule } from '../summary/summary.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { LeaderboardModule } from '../leaderboard/leaderboard.module';
     forwardRef(() => QuestModule),
     BigWinModule,
     LeaderboardModule,
+    SummaryModule,
   ],
   controllers: [WalletController],
   providers: [WalletService, WalletBalanceService, RgsCurrencyService],

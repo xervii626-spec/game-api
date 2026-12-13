@@ -45,7 +45,7 @@ export class AdminSettingsController {
 
   @Put('daily-login-bonus')
   setDailyLogin(@Body() dto: SetDailyLoginBonusDto) {
-    return this.settings.setDailyLoginBonusUsd(dto.dailyLoginBonusUsd);
+    return this.settings.setDailyLoginBonusMmk(dto.dailyLoginBonusMmk);
   }
 
   /** Effective min threshold (compat). Prefer /big-win-thresholds list. */

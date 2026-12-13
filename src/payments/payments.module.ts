@@ -12,6 +12,7 @@ import { AdminRolesGuard } from '../admin/admin-roles.guard';
 import { PlayerSseTicketGuard } from '../player-events/player-sse-ticket.guard';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { AgentBalanceModule } from '../agent/agent-balance.module';
+import { SummaryModule } from '../summary/summary.module';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { AgentBalanceModule } from '../agent/agent-balance.module';
     QuestModule,
     NotificationsModule,
     AgentBalanceModule,
+    SummaryModule,
   ],
   controllers: [
     PaymentsController,

@@ -21,6 +21,7 @@ import { PaymentsModule } from '../payments/payments.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { StorageService } from '../storage/storage.service';
 import { AgentBalanceModule } from './agent-balance.module';
+import { SummaryModule } from '../summary/summary.module';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { AgentBalanceModule } from './agent-balance.module';
     NotificationsModule,
     AgentEventsModule,
     AgentBalanceModule,
+    SummaryModule,
   ],
   controllers: [
     AgentAuthController,

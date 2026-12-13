@@ -18,6 +18,8 @@ import { QuestProgressService } from '../quest/quest-progress.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SubAgentBalanceService } from '../agent/sub-agent-balance.service';
 import { rewriteLocalMediaUrl } from '../common/utils/media-url.util';
+import { SummaryService } from '../summary/summary.service';
+import { calcDepositFee, calcWithdrawFee } from '../summary/fee.util';
 
 @Injectable()
 export class PaymentsService {
@@ -32,6 +34,7 @@ export class PaymentsService {
     private readonly playerEvents: PlayerEventsService,
     private readonly questProgress: QuestProgressService,
     private readonly notifications: NotificationsService,
+    private readonly summaries: SummaryService,
   ) {}
 
   async getRate() {
@@ -341,6 +344,9 @@ export class PaymentsService {
       }
 
       let snap;
+      let feeUsd = '0.0000';
+      let feePercent = '0.0000';
+      let creditedUsd = row.amountUsd.toString();
       if (row.type === 'deposit') {
         // Agent float (master or sub): debit by MMK amount (method ignored).
         await this.subBalances.applyPlayerPayment(
@@ -349,12 +355,27 @@ export class PaymentsService {
           row.amountMmk,
           tx,
         );
-        snap = await this.balances.creditReal(
-          row.playerId,
+        const { depositFeePercent } = await this.settings.getFeePercents();
+        const fee = calcDepositFee(row.amountUsd.toString(), depositFeePercent);
+        feeUsd = fee.feeUsd;
+        feePercent = fee.feePercent;
+        creditedUsd = fee.creditedUsd;
+        snap = await this.balances.creditReal(row.playerId, creditedUsd, tx);
+        await this.summaries.recordDeposit(
+          row.agentId ?? player.agentId,
           row.amountUsd.toString(),
+          feeUsd,
           tx,
         );
       } else if (row.type === 'withdraw') {
+        const { withdrawFeePercent } = await this.settings.getFeePercents();
+        const fee = calcWithdrawFee(
+          row.amountUsd.toString(),
+          withdrawFeePercent,
+        );
+        feeUsd = fee.feeUsd;
+        feePercent = fee.feePercent;
+        creditedUsd = fee.creditedUsd;
         snap = await this.balances.debitReal(
           row.playerId,
           row.amountUsd.toString(),
@@ -364,6 +385,12 @@ export class PaymentsService {
           row.agentId,
           'withdraw',
           row.amountMmk,
+          tx,
+        );
+        await this.summaries.recordWithdraw(
+          row.agentId ?? player.agentId,
+          row.amountUsd.toString(),
+          feeUsd,
           tx,
         );
       } else {
@@ -376,7 +403,7 @@ export class PaymentsService {
           adminId,
           type:
             row.type === 'deposit' ? 'payment_deposit' : 'payment_withdraw',
-          amount: row.amountUsd,
+          amount: new Prisma.Decimal(creditedUsd),
           balanceAfter: snap.realBalance,
           currency: 'USD',
           note: adminNote ?? `${row.type} #${row.id} approved`,
@@ -391,6 +418,9 @@ export class PaymentsService {
           adminNote,
           reviewedAt: new Date(),
           ledgerId: ledger.id,
+          feeUsd: new Prisma.Decimal(feeUsd),
+          feePercent: new Prisma.Decimal(feePercent),
+          creditedUsd: new Prisma.Decimal(creditedUsd),
         },
         include: {
           player: { select: { id: true, username: true, nickname: true } },

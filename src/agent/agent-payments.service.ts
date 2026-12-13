@@ -16,6 +16,8 @@ import { toDecimal } from '../common/utils/money.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PlayerEventsService } from '../player-events/player-events.service';
 import { SubAgentBalanceService } from './sub-agent-balance.service';
+import { SummaryService } from '../summary/summary.service';
+import { calcDepositFee, calcWithdrawFee } from '../summary/fee.util';
 
 @Injectable()
 export class AgentPaymentsService {
@@ -28,6 +30,7 @@ export class AgentPaymentsService {
     private readonly events: AgentEventsService,
     private readonly notifications: NotificationsService,
     private readonly playerEvents: PlayerEventsService,
+    private readonly summaries: SummaryService,
   ) {}
 
   async getRate() {
@@ -140,10 +143,30 @@ export class AgentPaymentsService {
 
     const result = await this.prisma.$transaction(async (tx) => {
       let snap;
+      let feeUsd = '0.0000';
+      let feePercent = '0.0000';
+      let creditedUsd = amountUsd;
       if (dto.type === 'deposit') {
-        snap = await this.balances.creditReal(dto.playerId, amountUsd, tx);
+        const { depositFeePercent } = await this.settings.getFeePercents();
+        const fee = calcDepositFee(amountUsd, depositFeePercent);
+        feeUsd = fee.feeUsd;
+        feePercent = fee.feePercent;
+        creditedUsd = fee.creditedUsd;
+        snap = await this.balances.creditReal(dto.playerId, creditedUsd, tx);
+        await this.summaries.recordDeposit(
+          agent.sub,
+          amountUsd,
+          feeUsd,
+          tx,
+        );
       } else if (dto.type === 'withdraw') {
+        const { withdrawFeePercent } = await this.settings.getFeePercents();
+        const fee = calcWithdrawFee(amountUsd, withdrawFeePercent);
+        feeUsd = fee.feeUsd;
+        feePercent = fee.feePercent;
+        creditedUsd = fee.creditedUsd;
         snap = await this.balances.debitReal(dto.playerId, amountUsd, tx);
+        await this.summaries.recordWithdraw(agent.sub, amountUsd, feeUsd, tx);
       } else {
         throw new BadRequestException('Unknown payment type');
       }
@@ -156,7 +179,7 @@ export class AgentPaymentsService {
             dto.type === 'deposit'
               ? 'agent_payment_deposit'
               : 'agent_payment_withdraw',
-          amount: amountUsd,
+          amount: creditedUsd,
           balanceAfter: snap.realBalance,
           currency: 'USD',
           note: dto.note ?? `master ${dto.type} (direct)`,
@@ -173,6 +196,9 @@ export class AgentPaymentsService {
           amountMmk: dto.amountMmk,
           amountUsd,
           rateUsed,
+          feeUsd: new Prisma.Decimal(feeUsd),
+          feePercent: new Prisma.Decimal(feePercent),
+          creditedUsd: new Prisma.Decimal(creditedUsd),
           method: dto.method,
           reference: dto.reference,
           requesterNote: dto.note,
@@ -283,6 +309,9 @@ export class AgentPaymentsService {
       }
 
       let snap;
+      let feeUsd = '0.0000';
+      let feePercent = '0.0000';
+      let creditedUsd = row.amountUsd.toString();
       if (row.type === 'deposit') {
         // Agent float by MMK amount only (method ignored).
         await this.subBalances.applyPlayerPayment(
@@ -291,12 +320,27 @@ export class AgentPaymentsService {
           row.amountMmk,
           tx,
         );
-        snap = await this.balances.creditReal(
-          row.playerId,
+        const { depositFeePercent } = await this.settings.getFeePercents();
+        const fee = calcDepositFee(row.amountUsd.toString(), depositFeePercent);
+        feeUsd = fee.feeUsd;
+        feePercent = fee.feePercent;
+        creditedUsd = fee.creditedUsd;
+        snap = await this.balances.creditReal(row.playerId, creditedUsd, tx);
+        await this.summaries.recordDeposit(
+          player.agentId ?? row.requesterId,
           row.amountUsd.toString(),
+          feeUsd,
           tx,
         );
       } else if (row.type === 'withdraw') {
+        const { withdrawFeePercent } = await this.settings.getFeePercents();
+        const fee = calcWithdrawFee(
+          row.amountUsd.toString(),
+          withdrawFeePercent,
+        );
+        feeUsd = fee.feeUsd;
+        feePercent = fee.feePercent;
+        creditedUsd = fee.creditedUsd;
         snap = await this.balances.debitReal(
           row.playerId,
           row.amountUsd.toString(),
@@ -306,6 +350,12 @@ export class AgentPaymentsService {
           row.requesterId,
           'withdraw',
           row.amountMmk,
+          tx,
+        );
+        await this.summaries.recordWithdraw(
+          player.agentId ?? row.requesterId,
+          row.amountUsd.toString(),
+          feeUsd,
           tx,
         );
       } else {
@@ -320,7 +370,7 @@ export class AgentPaymentsService {
             row.type === 'deposit'
               ? 'agent_payment_deposit'
               : 'agent_payment_withdraw',
-          amount: row.amountUsd,
+          amount: new Prisma.Decimal(creditedUsd),
           balanceAfter: snap.realBalance,
           currency: 'USD',
           note: note ?? `agent ${row.type} #${row.id} approved`,
@@ -335,6 +385,9 @@ export class AgentPaymentsService {
           reviewerNote: note,
           reviewedAt: new Date(),
           ledgerId: ledger.id,
+          feeUsd: new Prisma.Decimal(feeUsd),
+          feePercent: new Prisma.Decimal(feePercent),
+          creditedUsd: new Prisma.Decimal(creditedUsd),
         },
         include: this.include(),
       });

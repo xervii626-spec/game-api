@@ -11,20 +11,33 @@ import { formatMoney, toDecimal } from '../common/utils/money.util';
 
 export const SETTING_MMK_PER_USD = 'mmk_per_usd';
 export const SETTING_TELEGRAM_REGISTER_URL = 'telegram_register_url';
+/** Stored value is MMK (legacy key name kept). */
 export const SETTING_DAILY_LOGIN_BONUS_USD = 'daily_login_bonus_usd';
 export const SETTING_DAILY_LOGIN_BONUS_USD_PENDING =
   'daily_login_bonus_usd_pending';
 export const SETTING_DAILY_LOGIN_BONUS_PENDING_FROM =
   'daily_login_bonus_pending_from';
+/** One-time flag: setting rows hold MMK, not USD. */
+export const SETTING_DAILY_LOGIN_BONUS_IS_MMK = 'daily_login_bonus_is_mmk';
 export const SETTING_BIG_WIN_THRESHOLD_MMK = 'big_win_threshold_mmk';
-const DEFAULT_DAILY_LOGIN_BONUS_USD = '1.0000';
+export const SETTING_DEPOSIT_FEE_PERCENT = 'deposit_fee_percent';
+export const SETTING_WIN_FEE_PERCENT = 'win_fee_percent';
+export const SETTING_WITHDRAW_FEE_PERCENT = 'withdraw_fee_percent';
+const DEFAULT_DAILY_LOGIN_BONUS_MMK = '4500';
 const DEFAULT_BIG_WIN_THRESHOLD_MMK = '100000';
+const DEFAULT_FEE_PERCENT = '0.0000';
 
 @Injectable()
 export class SettingsService implements OnModuleInit {
   /** Short TTL — win path hits these often; invalidate on writes. */
   private static readonly CACHE_TTL_MS = 30_000;
   private rateCache: { value: string; expiresAt: number } | null = null;
+  private feeCache: {
+    deposit: string;
+    win: string;
+    withdraw: string;
+    expiresAt: number;
+  } | null = null;
   private thresholdCache: {
     minMmk: string;
     activeAsc: string[];
@@ -38,6 +51,10 @@ export class SettingsService implements OnModuleInit {
 
   private invalidateRateCache() {
     this.rateCache = null;
+  }
+
+  private invalidateFeeCache() {
+    this.feeCache = null;
   }
 
   private invalidateThresholdCache() {
@@ -67,6 +84,7 @@ export class SettingsService implements OnModuleInit {
       });
     }
 
+    await this.migrateDailyLoginBonusToMmk();
     const daily = await this.prisma.platformSetting.findUnique({
       where: { key: SETTING_DAILY_LOGIN_BONUS_USD },
     });
@@ -74,8 +92,13 @@ export class SettingsService implements OnModuleInit {
       await this.prisma.platformSetting.create({
         data: {
           key: SETTING_DAILY_LOGIN_BONUS_USD,
-          value: DEFAULT_DAILY_LOGIN_BONUS_USD,
+          value: DEFAULT_DAILY_LOGIN_BONUS_MMK,
         },
+      });
+      await this.prisma.platformSetting.upsert({
+        where: { key: SETTING_DAILY_LOGIN_BONUS_IS_MMK },
+        create: { key: SETTING_DAILY_LOGIN_BONUS_IS_MMK, value: '1' },
+        update: { value: '1' },
       });
     }
 
@@ -92,6 +115,99 @@ export class SettingsService implements OnModuleInit {
     }
 
     await this.ensureBigWinThresholdRows();
+
+    for (const key of [
+      SETTING_DEPOSIT_FEE_PERCENT,
+      SETTING_WIN_FEE_PERCENT,
+      SETTING_WITHDRAW_FEE_PERCENT,
+    ]) {
+      const row = await this.prisma.platformSetting.findUnique({ where: { key } });
+      if (!row) {
+        await this.prisma.platformSetting.create({
+          data: { key, value: DEFAULT_FEE_PERCENT },
+        });
+      }
+    }
+  }
+
+  async getFeePercents(): Promise<{
+    depositFeePercent: string;
+    winFeePercent: string;
+    withdrawFeePercent: string;
+  }> {
+    const now = Date.now();
+    if (this.feeCache && this.feeCache.expiresAt > now) {
+      return {
+        depositFeePercent: this.feeCache.deposit,
+        winFeePercent: this.feeCache.win,
+        withdrawFeePercent: this.feeCache.withdraw,
+      };
+    }
+    const [deposit, win, withdraw] = await Promise.all([
+      this.prisma.platformSetting.findUnique({
+        where: { key: SETTING_DEPOSIT_FEE_PERCENT },
+      }),
+      this.prisma.platformSetting.findUnique({
+        where: { key: SETTING_WIN_FEE_PERCENT },
+      }),
+      this.prisma.platformSetting.findUnique({
+        where: { key: SETTING_WITHDRAW_FEE_PERCENT },
+      }),
+    ]);
+    const depositFeePercent = this.formatFeePercent(
+      formatMoney(toDecimal(deposit?.value ?? DEFAULT_FEE_PERCENT)),
+    );
+    const winFeePercent = this.formatFeePercent(
+      formatMoney(toDecimal(win?.value ?? DEFAULT_FEE_PERCENT)),
+    );
+    const withdrawFeePercent = this.formatFeePercent(
+      formatMoney(toDecimal(withdraw?.value ?? DEFAULT_FEE_PERCENT)),
+    );
+    this.feeCache = {
+      deposit: depositFeePercent,
+      win: winFeePercent,
+      withdraw: withdrawFeePercent,
+      expiresAt: now + SettingsService.CACHE_TTL_MS,
+    };
+    return { depositFeePercent, winFeePercent, withdrawFeePercent };
+  }
+
+  async setFeePercents(input: {
+    depositFeePercent?: string;
+    winFeePercent?: string;
+    withdrawFeePercent?: string;
+  }) {
+    const updates: Array<{ key: string; value: string }> = [];
+    if (input.depositFeePercent != null) {
+      const v = formatMoney(toDecimal(input.depositFeePercent));
+      if (toDecimal(v).lt(0) || toDecimal(v).gt(100)) {
+        throw new BadRequestException('depositFeePercent must be 0–100');
+      }
+      updates.push({ key: SETTING_DEPOSIT_FEE_PERCENT, value: v });
+    }
+    if (input.winFeePercent != null) {
+      const v = formatMoney(toDecimal(input.winFeePercent));
+      if (toDecimal(v).lt(0) || toDecimal(v).gt(100)) {
+        throw new BadRequestException('winFeePercent must be 0–100');
+      }
+      updates.push({ key: SETTING_WIN_FEE_PERCENT, value: v });
+    }
+    if (input.withdrawFeePercent != null) {
+      const v = formatMoney(toDecimal(input.withdrawFeePercent));
+      if (toDecimal(v).lt(0) || toDecimal(v).gt(100)) {
+        throw new BadRequestException('withdrawFeePercent must be 0–100');
+      }
+      updates.push({ key: SETTING_WITHDRAW_FEE_PERCENT, value: v });
+    }
+    for (const u of updates) {
+      await this.prisma.platformSetting.upsert({
+        where: { key: u.key },
+        create: { key: u.key, value: u.value },
+        update: { value: u.value },
+      });
+    }
+    this.invalidateFeeCache();
+    return this.getFeePercents();
   }
 
   /** Seed thresholds table from legacy platform setting if empty. */
@@ -206,17 +322,20 @@ export class SettingsService implements OnModuleInit {
     return utc.toISOString().slice(0, 10);
   }
 
-  /**
-   * Active amount for claims today.
-   * If a pending amount's from-date ≤ today (Yangon), promote it first.
-   */
-  async getDailyLoginBonusUsd(): Promise<string> {
+  /** Active MMK amount for claims today (promotes pending if due). */
+  async getDailyLoginBonusMmk(): Promise<string> {
     await this.promoteDailyLoginBonusIfDue();
     const row = await this.prisma.platformSetting.findUnique({
       where: { key: SETTING_DAILY_LOGIN_BONUS_USD },
     });
-    const raw = row?.value ?? DEFAULT_DAILY_LOGIN_BONUS_USD;
-    return formatMoney(toDecimal(raw));
+    return this.formatMmkAmount(row?.value ?? DEFAULT_DAILY_LOGIN_BONUS_MMK);
+  }
+
+  /** Wallet credit = MMK ÷ current rate. */
+  async getDailyLoginBonusUsd(): Promise<string> {
+    const mmk = await this.getDailyLoginBonusMmk();
+    const rate = await this.getMmkPerUsd();
+    return this.mmkToUsd(mmk, rate);
   }
 
   async getDailyLoginBonusAdmin() {
@@ -232,19 +351,78 @@ export class SettingsService implements OnModuleInit {
         where: { key: SETTING_DAILY_LOGIN_BONUS_PENDING_FROM },
       }),
     ]);
-    const dailyLoginBonusUsd = formatMoney(
-      toDecimal(active?.value ?? DEFAULT_DAILY_LOGIN_BONUS_USD),
+    const dailyLoginBonusMmk = this.formatMmkAmount(
+      active?.value ?? DEFAULT_DAILY_LOGIN_BONUS_MMK,
     );
-    const pendingUsd = pending?.value
-      ? formatMoney(toDecimal(pending.value))
+    const pendingMmk = pending?.value
+      ? this.formatMmkAmount(pending.value)
       : null;
     return {
-      dailyLoginBonusUsd,
-      pendingDailyLoginBonusUsd: pendingUsd,
+      dailyLoginBonusMmk,
+      pendingDailyLoginBonusMmk: pendingMmk,
       pendingFrom: pendingFrom?.value ?? null,
-      appliesNextYangonDay: Boolean(pendingUsd && pendingFrom?.value),
+      appliesNextYangonDay: Boolean(pendingMmk && pendingFrom?.value),
       timezone: 'Asia/Yangon',
     };
+  }
+
+  /** Whole MMK for admin inputs when .00 */
+  private formatMmkAmount(mmk: string): string {
+    const d = toDecimal(mmk);
+    return d.equals(d.trunc()) ? d.toFixed(0) : d.toFixed(2);
+  }
+
+  /** Fee % without trailing zeros (1 not 1.0000) */
+  private formatFeePercent(value: string): string {
+    const d = toDecimal(value);
+    if (d.equals(d.trunc())) return d.toFixed(0);
+    return d.toFixed(4).replace(/\.?0+$/, '');
+  }
+
+  /** One-time: convert legacy USD-stored daily login values to MMK. */
+  private async migrateDailyLoginBonusToMmk() {
+    const flag = await this.prisma.platformSetting.findUnique({
+      where: { key: SETTING_DAILY_LOGIN_BONUS_IS_MMK },
+    });
+    if (flag?.value === '1') return;
+
+    const rate = await this.getMmkPerUsd();
+    const [active, pending] = await Promise.all([
+      this.prisma.platformSetting.findUnique({
+        where: { key: SETTING_DAILY_LOGIN_BONUS_USD },
+      }),
+      this.prisma.platformSetting.findUnique({
+        where: { key: SETTING_DAILY_LOGIN_BONUS_USD_PENDING },
+      }),
+    ]);
+
+    const ops = [];
+    if (active?.value) {
+      const mmk = this.formatMmkAmount(this.usdToMmk(active.value, rate));
+      ops.push(
+        this.prisma.platformSetting.update({
+          where: { key: SETTING_DAILY_LOGIN_BONUS_USD },
+          data: { value: mmk },
+        }),
+      );
+    }
+    if (pending?.value) {
+      const mmk = this.formatMmkAmount(this.usdToMmk(pending.value, rate));
+      ops.push(
+        this.prisma.platformSetting.update({
+          where: { key: SETTING_DAILY_LOGIN_BONUS_USD_PENDING },
+          data: { value: mmk },
+        }),
+      );
+    }
+    ops.push(
+      this.prisma.platformSetting.upsert({
+        where: { key: SETTING_DAILY_LOGIN_BONUS_IS_MMK },
+        create: { key: SETTING_DAILY_LOGIN_BONUS_IS_MMK, value: '1' },
+        update: { value: '1' },
+      }),
+    );
+    await this.prisma.$transaction(ops);
   }
 
   private async promoteDailyLoginBonusIfDue() {
@@ -260,7 +438,7 @@ export class SettingsService implements OnModuleInit {
     if (!pending?.value || !pendingFrom?.value) return;
     if (pendingFrom.value > today) return;
 
-    const value = formatMoney(toDecimal(pending.value));
+    const value = this.formatMmkAmount(pending.value);
     await this.prisma.$transaction([
       this.prisma.platformSetting.upsert({
         where: { key: SETTING_DAILY_LOGIN_BONUS_USD },
@@ -280,12 +458,13 @@ export class SettingsService implements OnModuleInit {
     ]);
   }
 
-  /** Schedule amount for next Yangon day (does not change today's claims). */
-  async setDailyLoginBonusUsd(amount: string) {
-    const value = formatMoney(toDecimal(amount));
-    if (toDecimal(value).lte(0)) {
+  /** Schedule MMK amount for next Yangon day (stored as MMK). */
+  async setDailyLoginBonusMmk(amountMmk: string) {
+    const mmk = toDecimal(amountMmk);
+    if (mmk.lte(0)) {
       throw new BadRequestException('Daily login bonus must be greater than 0');
     }
+    const value = this.formatMmkAmount(mmk.toString());
     const today = this.yangonDateKey();
     const pendingFrom = this.nextYangonDateKey(today);
 
@@ -305,11 +484,11 @@ export class SettingsService implements OnModuleInit {
       }),
     ]);
 
-    const active = await this.getDailyLoginBonusUsd();
+    const active = await this.getDailyLoginBonusMmk();
     return {
       key: SETTING_DAILY_LOGIN_BONUS_USD_PENDING,
-      dailyLoginBonusUsd: active,
-      pendingDailyLoginBonusUsd: value,
+      dailyLoginBonusMmk: active,
+      pendingDailyLoginBonusMmk: value,
       pendingFrom,
       appliesNextYangonDay: true,
       timezone: 'Asia/Yangon',
