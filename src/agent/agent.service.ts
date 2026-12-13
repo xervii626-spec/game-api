@@ -1344,19 +1344,22 @@ export class AgentService {
       mmkPerUsd,
       items: rows.map((t) => {
         const amountUsd = t.amount.toString();
-        const activity =
-          t.direction === 'withdraw'
-            ? 'Bet'
-            : t.direction === 'deposit'
-              ? 'Win'
-              : t.direction;
+        const feeUsd = t.feeUsd?.toString?.() ?? '0';
+        const isWin = t.direction === 'deposit';
+        const isBet = t.direction === 'withdraw';
+        // Activity: Bet / Win. Status: Win only on wins; Bet rows show "—".
+        const activity = isBet ? 'Bet' : isWin ? 'Win' : t.direction;
         const statusLabel =
           t.status === 'rolled_back'
             ? 'Rolled back'
-            : t.direction === 'deposit'
+            : isWin
               ? 'Win'
-              : 'Settled';
-        const kind = t.direction === 'withdraw' ? 'Lose' : 'Win';
+              : null;
+        const kind = isBet ? 'Lose' : 'Win';
+        const feeMmk =
+          isWin && Number(feeUsd) > 0
+            ? this.settings.usdToMmk(feeUsd, mmkPerUsd)
+            : null;
         return {
           id: t.id,
           createdAt: t.createdAt.toISOString(),
@@ -1368,6 +1371,9 @@ export class AgentService {
           direction: t.direction,
           amountUsd,
           amountMmk: this.settings.usdToMmk(amountUsd, mmkPerUsd),
+          feeUsd: isWin ? feeUsd : null,
+          feeMmk,
+          feePercent: isWin ? (t.feePercent?.toString?.() ?? '0') : null,
           gameId: t.gameId,
           status: t.status,
           statusLabel,

@@ -36,19 +36,11 @@ export class AdminSummariesController {
     @Query('period') period?: string,
     @Query('date') date?: string,
     @Query('agentId') agentId?: string,
+    @Query('masterId') masterId?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    let agentIds: number[];
-    if (agentId) {
-      agentIds = [Number(agentId)];
-    } else {
-      const agents = await this.prisma.adminUser.findMany({
-        where: { role: { in: ['master_agent', 'sub_agent'] }, isActive: true },
-        select: { id: true },
-      });
-      agentIds = agents.map((a) => a.id);
-    }
+    const agentIds = await this.resolveAgentIds(agentId, masterId);
     return this.reports.list({
       agentIds,
       period: (period as SummaryPeriod) || 'day',
@@ -56,5 +48,30 @@ export class AdminSummariesController {
       page: page ? Number(page) : 1,
       limit: limit ? Number(limit) : 20,
     });
+  }
+
+  /** Sub agent → that id only. Master → master + downline subs. Else all active. */
+  private async resolveAgentIds(
+    agentId?: string,
+    masterId?: string,
+  ): Promise<number[]> {
+    if (agentId) {
+      const id = Number(agentId);
+      return Number.isFinite(id) && id > 0 ? [id] : [];
+    }
+    if (masterId) {
+      const mid = Number(masterId);
+      if (!Number.isFinite(mid) || mid <= 0) return [];
+      const subs = await this.prisma.adminUser.findMany({
+        where: { parentId: mid, role: 'sub_agent', isActive: true },
+        select: { id: true },
+      });
+      return [mid, ...subs.map((s) => s.id)];
+    }
+    const agents = await this.prisma.adminUser.findMany({
+      where: { role: { in: ['master_agent', 'sub_agent'] }, isActive: true },
+      select: { id: true },
+    });
+    return agents.map((a) => a.id);
   }
 }

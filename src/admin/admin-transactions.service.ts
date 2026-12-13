@@ -54,19 +54,21 @@ export class AdminTransactionsService {
       mmkPerUsd,
       items: rows.map((t) => {
         const amountUsd = t.amount.toString();
-        const activity =
-          t.direction === 'withdraw'
-            ? 'Bet'
-            : t.direction === 'deposit'
-              ? 'Win'
-              : t.direction;
-        // Lose = Bet row only (no separate Lose line). Win deposit → status "Win".
+        const feeUsd = t.feeUsd?.toString?.() ?? '0';
+        const isWin = t.direction === 'deposit';
+        const isBet = t.direction === 'withdraw';
+        // Activity: Bet / Win. Status: Win only on wins; Bet rows show "—".
+        const activity = isBet ? 'Bet' : isWin ? 'Win' : t.direction;
         const statusLabel =
           t.status === 'rolled_back'
             ? 'Rolled back'
-            : t.direction === 'deposit'
+            : isWin
               ? 'Win'
-              : 'Settled';
+              : null;
+        const feeMmk =
+          isWin && Number(feeUsd) > 0
+            ? this.settings.usdToMmk(feeUsd, mmkPerUsd)
+            : null;
 
         return {
           id: t.id,
@@ -79,6 +81,9 @@ export class AdminTransactionsService {
           gameId: t.gameId,
           amountUsd,
           amountMmk: this.settings.usdToMmk(amountUsd, mmkPerUsd),
+          feeUsd: isWin ? feeUsd : null,
+          feeMmk,
+          feePercent: isWin ? (t.feePercent?.toString?.() ?? '0') : null,
           currency: t.currency,
           status: t.status,
           statusLabel,

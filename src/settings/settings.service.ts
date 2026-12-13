@@ -298,9 +298,13 @@ export class SettingsService implements OnModuleInit {
 
   /** Public bundle for login / marketing screens (no secrets). */
   async getPublicSettings() {
+    const fees = await this.getFeePercents();
     return {
       telegramRegisterUrl: await this.getTelegramRegisterUrl(),
       bigWinThresholdMmk: await this.getBigWinThresholdMmk(),
+      depositFeePercent: fees.depositFeePercent,
+      withdrawFeePercent: fees.withdrawFeePercent,
+      winFeePercent: fees.winFeePercent,
     };
   }
 
