@@ -154,7 +154,17 @@ export class AgentService {
       throw new NotFoundException('Master agent not found');
     }
 
+    if (dto.username && dto.username.trim() !== row.username) {
+      const taken = await this.prisma.adminUser.findFirst({
+        where: { username: dto.username.trim(), NOT: { id } },
+      });
+      if (taken) throw new ConflictException('Username already exists');
+    }
+
     const data: Prisma.AdminUserUpdateInput = {};
+    if (dto.username !== undefined) {
+      data.username = dto.username.trim();
+    }
     if (dto.displayName !== undefined) {
       data.displayName = dto.displayName.trim();
     }
@@ -345,9 +355,17 @@ export class AgentService {
     });
     if (!row) throw new NotFoundException('Sub-agent not found');
 
+    if (dto.username && dto.username.trim() !== row.username) {
+      const taken = await this.prisma.adminUser.findFirst({
+        where: { username: dto.username.trim(), NOT: { id } },
+      });
+      if (taken) throw new ConflictException('Username already exists');
+    }
+
     const updated = await this.prisma.adminUser.update({
       where: { id },
       data: {
+        ...(dto.username !== undefined ? { username: dto.username.trim() } : {}),
         ...(dto.displayName !== undefined
           ? { displayName: dto.displayName.trim() }
           : {}),
@@ -373,6 +391,7 @@ export class AgentService {
       adminId: master.sub,
       request: {
         id,
+        username: dto.username,
         displayName: dto.displayName,
         isActive: dto.isActive,
         passwordChanged: Boolean(dto.password),
@@ -1076,6 +1095,13 @@ export class AgentService {
     });
     if (!player) throw new NotFoundException('Player not found');
 
+    if (dto.username && dto.username.trim() !== player.username) {
+      const taken = await this.prisma.player.findFirst({
+        where: { username: dto.username.trim(), NOT: { id: playerId } },
+      });
+      if (taken) throw new ConflictException('Username already exists');
+    }
+
     if (dto.nickname && dto.nickname.trim() !== player.nickname) {
       const taken = await this.prisma.player.findFirst({
         where: { nickname: dto.nickname.trim(), NOT: { id: playerId } },
@@ -1084,6 +1110,7 @@ export class AgentService {
     }
 
     const data: Prisma.PlayerUpdateInput = {};
+    if (dto.username != null) data.username = dto.username.trim();
     if (dto.nickname != null) data.nickname = dto.nickname.trim();
     if (dto.country !== undefined) {
       data.country =
@@ -1106,6 +1133,7 @@ export class AgentService {
       playerId,
       adminId: agent.sub,
       request: {
+        username: dto.username,
         nickname: dto.nickname,
         country: dto.country,
         passwordChanged: Boolean(dto.password),

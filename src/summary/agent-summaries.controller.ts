@@ -18,7 +18,7 @@ import type { SummaryPeriod } from './summary-period';
 @ApiTags('agent-summaries')
 @ApiBearerAuth()
 @UseGuards(AdminJwtAuthGuard, AgentRolesGuard)
-@Roles('master_agent')
+@Roles('master_agent', 'sub_agent')
 @Controller('agent')
 export class AgentSummariesController {
   constructor(
@@ -31,13 +31,28 @@ export class AgentSummariesController {
     @CurrentAdmin() agent: AdminJwtPayload,
     @Query('period') period?: string,
     @Query('date') date?: string,
+    @Query('agentId') agentId?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    if (agent.role !== 'master_agent') {
-      throw new ForbiddenException('Master agents only');
+    let agentIds: number[];
+
+    if (agent.role === 'sub_agent') {
+      // Own players only — no downline filter
+      agentIds = [agent.sub];
+    } else {
+      const tree = await this.scope.agentIdsInTree(agent.sub);
+      if (agentId) {
+        const id = Number(agentId);
+        if (!Number.isFinite(id) || !tree.includes(id)) {
+          throw new ForbiddenException('Sub-agent not in your downline');
+        }
+        agentIds = [id];
+      } else {
+        agentIds = tree;
+      }
     }
-    const agentIds = await this.scope.agentIdsInTree(agent.sub);
+
     return this.reports.list({
       agentIds,
       period: (period as SummaryPeriod) || 'day',

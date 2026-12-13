@@ -11,6 +11,12 @@ export class AdminUpdatePlayerDto {
   @IsString()
   @MinLength(3)
   @MaxLength(50)
+  username?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(3)
+  @MaxLength(50)
   nickname?: string;
 
   @IsOptional()

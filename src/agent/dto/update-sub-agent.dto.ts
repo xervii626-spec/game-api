@@ -10,6 +10,12 @@ export class UpdateSubAgentDto {
   @IsOptional()
   @IsString()
   @MinLength(3)
+  @MaxLength(50)
+  username?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(3)
   @MaxLength(100)
   displayName?: string;
 

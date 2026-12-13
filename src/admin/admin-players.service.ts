@@ -182,6 +182,13 @@ export class AdminPlayersService {
     const player = await this.prisma.player.findUnique({ where: { id: playerId } });
     if (!player) throw new NotFoundException('Player not found');
 
+    if (dto.username && dto.username.trim() !== player.username) {
+      const taken = await this.prisma.player.findFirst({
+        where: { username: dto.username.trim(), NOT: { id: playerId } },
+      });
+      if (taken) throw new ConflictException('Username already exists');
+    }
+
     if (dto.nickname && dto.nickname.trim() !== player.nickname) {
       const taken = await this.prisma.player.findFirst({
         where: { nickname: dto.nickname.trim(), NOT: { id: playerId } },
@@ -190,6 +197,7 @@ export class AdminPlayersService {
     }
 
     const data: Prisma.PlayerUpdateInput = {};
+    if (dto.username != null) data.username = dto.username.trim();
     if (dto.nickname != null) data.nickname = dto.nickname.trim();
     if (dto.country !== undefined) {
       data.country =
@@ -212,6 +220,7 @@ export class AdminPlayersService {
       playerId,
       adminId,
       request: {
+        username: dto.username,
         nickname: dto.nickname,
         country: dto.country,
         passwordChanged: Boolean(dto.password),
